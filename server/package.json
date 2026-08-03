@@ -1,0 +1,1 @@
+{"name":"treehole-server","version":"1.0.0","main":"src/index.js","scripts":{"start":"node src/index.js","test":"node --test"},"dependencies":{"express":"^4","pg":"^8","bcryptjs":"^2","jsonwebtoken":"^9"}}
