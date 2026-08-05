@@ -1,0 +1,142 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { Pool } = require('pg');
+const { UnitOfWork } = require('../src/db/unitOfWork');
+const { Repositories } = require('../src/repositories');
+const { createServices } = require('../src/services');
+
+const databaseUrl = process.env.TEST_DATABASE_URL;
+if (!databaseUrl) {
+  test('database integration requires TEST_DATABASE_URL', () => {
+    assert.fail('TEST_DATABASE_URL is required; database invariants must not be skipped');
+  });
+} else {
+  const pool = new Pool({ connectionString:databaseUrl });
+  const config = { jwtSecret:'integration-secret-that-is-long-enough', demoMode:true, demoCode:'246810', requiredAgreementVersion:'2026-08-04' };
+  let now = Date.parse('2026-08-05T00:00:00Z');
+  const services = createServices({ pool, unitOfWork:new UnitOfWork(pool), repos:new Repositories(), config, clock:{ now:() => now } });
+  const runId = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  const phoneStem = String(Date.now()).slice(-6);
+  const key = (name) => `${name}-${runId}`;
+  let one;
+  let two;
+  let three;
+
+  test.before(async () => {
+    one = await services.login({ phone:`137${phoneStem}01`, code:'246810', key:key('login-one') });
+    two = await services.login({ phone:`137${phoneStem}02`, code:'246810', key:key('login-two') });
+    three = await services.login({ phone:`137${phoneStem}03`, code:'246810', key:key('login-three') });
+  });
+  test.after(async () => pool.end());
+
+  test('publish is replay-safe and payload mismatch conflicts', async () => {
+    const body = { topic:'emotion', response_preference:'listen', text:'想找个人安静听一听', max_responses:1 };
+    const replayKey = key('publish-replay');
+    const first = await services.publishPost(one.user.id, body, replayKey);
+    const second = await services.publishPost(one.user.id, body, replayKey);
+    assert.equal(first.id, second.id);
+    await assert.rejects(() => services.publishPost(one.user.id, { ...body, text:'不同内容' }, replayKey), /同一个请求标识/);
+  });
+
+  test('invitation charges once, reject refunds once and does not create conversation', async () => {
+    const post = await services.publishPost(one.user.id, { topic:'work', response_preference:'either', text:'工作上有些困惑', max_responses:1 }, key('post-invite'));
+    const before = (await services.coinSummary(two.user.id)).balance;
+    const inviteKey = key('invite-once');
+    const invite = await services.createInvitation(two.user.id, post.id, { first_message:'我愿意听你说' }, inviteKey);
+    const replay = await services.createInvitation(two.user.id, post.id, { first_message:'我愿意听你说' }, inviteKey);
+    assert.equal(invite.id, replay.id);
+    assert.equal((await services.coinSummary(two.user.id)).balance, before - 1);
+    await services.transitionInvitation(one.user.id, invite.id, 'reject', key('reject-once'));
+    assert.equal((await services.coinSummary(two.user.id)).balance, before);
+    const conversations = await services.listConversations(one.user.id);
+    assert.equal(conversations.items.some((item) => item.invitation_id === invite.id), false);
+  });
+
+  test('accept creates one conversation and block makes it permanently read-only', async () => {
+    const post = await services.publishPost(one.user.id, { topic:'family', response_preference:'advice', text:'和家人的沟通有点难', max_responses:1 }, key('post-accept'));
+    const invite = await services.createInvitation(two.user.id, post.id, { first_message:'也许我能陪你梳理一下' }, key('invite-accept'));
+    const accepted = await services.transitionInvitation(one.user.id, invite.id, 'accept', key('accept-once'));
+    await services.sendMessage(one.user.id, accepted.conversation_id, { text:'谢谢你愿意听' }, key('message-once'));
+    const blockKey = key('block-once');
+    await services.setBlockTarget(one.user.id, 'conversation', accepted.conversation_id, blockKey);
+    await services.setBlockTarget(one.user.id, 'conversation', accepted.conversation_id, blockKey);
+    assert.equal((await services.listInvitations(one.user.id)).items.some((item) => item.id === invite.id), false);
+    assert.equal((await services.listInvitations(two.user.id)).items.some((item) => item.id === invite.id), false);
+    await assert.rejects(() => services.sendMessage(two.user.id, accepted.conversation_id, { text:'还能说话吗' }, key('message-blocked')), /已结束/);
+    await services.setBlock(one.user.id, two.user.id, false, key('unblock-once'));
+    await assert.rejects(() => services.sendMessage(two.user.id, accepted.conversation_id, { text:'解除后呢' }, key('message-unblocked')), /已结束/);
+  });
+
+  test('two inviters racing for the final slot yield exactly one charge', async () => {
+    const post = await services.publishPost(one.user.id, { topic:'other', response_preference:'either', text:'只开放最后一个回应名额', max_responses:1 }, key('post-race'));
+    const beforeTwo = (await services.coinSummary(two.user.id)).balance;
+    const beforeThree = (await services.coinSummary(three.user.id)).balance;
+    const raceTwoKey = key('race-two');
+    const raceThreeKey = key('race-three');
+    const outcomes = await Promise.allSettled([
+      services.createInvitation(two.user.id, post.id, { first_message:'来自第二位用户' }, raceTwoKey),
+      services.createInvitation(three.user.id, post.id, { first_message:'来自第三位用户' }, raceThreeKey),
+    ]);
+    assert.equal(outcomes.filter((item) => item.status === 'fulfilled').length, 1);
+    assert.equal(outcomes.filter((item) => item.status === 'rejected' && item.reason?.code === 'POST_FULL').length, 1);
+    const active = await pool.query(`SELECT count(*)::int count FROM invitations WHERE post_id=$1 AND status IN('pending','accepted')`, [post.id]);
+    assert.equal(active.rows[0].count, 1);
+    const spent = (beforeTwo - (await services.coinSummary(two.user.id)).balance) + (beforeThree - (await services.coinSummary(three.user.id)).balance);
+    assert.equal(spent, 1);
+    const replayRows = await pool.query(`SELECT response_status,count(*)::int count FROM idempotency_keys WHERE operation='invitation.create.v1' AND key=ANY($1) GROUP BY response_status ORDER BY response_status`, [[raceTwoKey,raceThreeKey]]);
+    assert.deepEqual(replayRows.rows, [{ response_status:201, count:1 }, { response_status:409, count:1 }]);
+  });
+
+  test('an expired invitation refunds atomically and cannot create a conversation', async () => {
+    const post = await services.publishPost(one.user.id, { topic:'emotion', response_preference:'listen', text:'过期边界验证', max_responses:1 }, key('post-expiry'));
+    const before = (await services.coinSummary(three.user.id)).balance;
+    const invite = await services.createInvitation(three.user.id, post.id, { first_message:'我愿意听你说说' }, key('invite-expiry'));
+    now += 25 * 60 * 60 * 1000;
+    const expiredKey = key('accept-expired');
+    await assert.rejects(() => services.transitionInvitation(one.user.id, invite.id, 'accept', expiredKey), (error) => error?.code === 'INVITATION_EXPIRED');
+    await assert.rejects(() => services.transitionInvitation(one.user.id, invite.id, 'accept', expiredKey), (error) => error?.code === 'INVITATION_EXPIRED');
+    const state = await pool.query('SELECT status FROM invitations WHERE id=$1', [invite.id]);
+    assert.equal(state.rows[0].status, 'expired');
+    assert.equal((await services.coinSummary(three.user.id)).balance, before);
+    const conversations = await services.listConversations(one.user.id);
+    assert.equal(conversations.items.some((item) => item.invitation_id === invite.id), false);
+    const stored = await pool.query(`SELECT response_status FROM idempotency_keys WHERE actor_id=$1 AND operation='invitation.transition.v1' AND key=$2`,[one.user.id,expiredKey]);
+    assert.equal(stored.rows[0].response_status,409);
+  });
+
+  test('target-post reconciliation is not starved by a global expiry backlog', async () => {
+    const backlogPosts = await pool.query(`INSERT INTO posts_v2(author_id,topic,response_preference,body,max_responses)
+      SELECT $1,'other','either','expiry backlog ' || value,1 FROM generate_series(1,51) value RETURNING id`,[one.user.id]);
+    for (const post of backlogPosts.rows) {
+      await pool.query(`INSERT INTO invitations(post_id,inviter_id,post_author_id,first_message,expires_at) VALUES($1,$2,$3,'old due invite',$4)`,[post.id,two.user.id,one.user.id,new Date(now-48*60*60*1000)]);
+    }
+    const target = await services.publishPost(one.user.id,{ topic:'other',response_preference:'either',text:'目标帖过期占位必须就地释放',max_responses:1 },key('target-expiry-post'));
+    const old = await services.createInvitation(two.user.id,target.id,{ first_message:'即将过期的目标邀请' },key('target-old-invite'));
+    now += 25*60*60*1000;
+    const replacement = await services.createInvitation(three.user.id,target.id,{ first_message:'接替已经过期的占位' },key('target-replacement'));
+    assert.equal(replacement.status,'pending');
+    const oldState = await pool.query('SELECT status FROM invitations WHERE id=$1',[old.id]);
+    assert.equal(oldState.rows[0].status,'expired');
+    const active = await pool.query(`SELECT count(*)::int count FROM invitations WHERE post_id=$1 AND status IN('pending','accepted')`,[target.id]);
+    assert.equal(active.rows[0].count,1);
+  });
+
+  test('daily refresh creates only one business event', async () => {
+    const a = await services.refreshCoins(one.user.id, key('refresh-a'));
+    const b = await services.refreshCoins(one.user.id, key('refresh-b'));
+    assert.equal(a.balance, b.balance);
+    const count = await pool.query(`SELECT count(*)::int count FROM coin_ledger_v2 WHERE user_id=$1 AND event_type='daily_refresh' AND business_date=$2`, [one.user.id,a.business_date]);
+    assert.equal(count.rows[0].count, 1);
+  });
+
+  test('seeded discovery is stable, exclusive and omits stable author ids', async () => {
+    const first = await services.listPosts(three.user.id, { filter:'random', limit:2, seed:key('discover-seed') });
+    const replay = await services.listPosts(three.user.id, { filter:'random', limit:2, seed:first.seed });
+    assert.deepEqual(replay.items.map((item) => item.id), first.items.map((item) => item.id));
+    assert.equal(Object.hasOwn(first.items[0] || {}, 'author_id'), false);
+    if (first.next_cursor) {
+      const next = await services.listPosts(three.user.id, { filter:'random', limit:2, seed:first.seed, cursor:first.next_cursor });
+      assert.equal(next.items.some((item) => first.items.some((seen) => seen.id === item.id)), false);
+    }
+  });
+}

@@ -2,5 +2,9 @@ node_modules/
 dist/
 qr*.png
 server/.env
+.env
+.env.local
+server/package-lock.json
+server/node_modules/
 *.log
 .expo/

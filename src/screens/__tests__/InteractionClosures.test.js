@@ -1,0 +1,151 @@
+import React from 'react';
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react-native';
+import DiscoverScreen from '../DiscoverScreen';
+import ChatScreen from '../ChatScreen';
+import MessagesScreen from '../MessagesScreen';
+import PostDetailScreen from '../PostDetailScreen';
+import SafetyCenterScreen from '../SafetyCenterScreen';
+import usePosts from '../../features/posts/usePosts';
+import usePost from '../../features/posts/usePost';
+import useMessagesOverview from '../../features/messages/useMessagesOverview';
+import useBlocks from '../../features/safety/useBlocks';
+import useConversation from '../../features/chat/useConversation';
+import { useSession } from '../../session/SessionContext';
+import { coinsApi, safetyApi } from '../../services/api';
+
+jest.mock('../../features/posts/usePosts');
+jest.mock('../../features/posts/usePost');
+jest.mock('../../features/messages/useMessagesOverview');
+jest.mock('../../features/safety/useBlocks');
+jest.mock('../../features/chat/useConversation');
+jest.mock('../../session/SessionContext', () => ({ useSession: jest.fn() }));
+jest.mock('../../services/api', () => ({
+  coinsApi: { summary: jest.fn() },
+  invitationsApi: { create: jest.fn(), transition: jest.fn() },
+  safetyApi: { block: jest.fn(), blockTarget: jest.fn(), unblock: jest.fn() },
+}));
+jest.mock('../../features/shared/draftStore', () => ({
+  invitationDraftKey: jest.fn(() => 'draft-key'),
+  loadDraft: jest.fn(async () => null),
+  saveDraft: jest.fn(async () => {}),
+  clearDraft: jest.fn(async () => {}),
+}));
+jest.mock('../../features/shared/contentGuard', () => ({
+  inspectContent: jest.fn((value) => ({ value, valid: Boolean(value.trim()), contactWarning: false, crisisWarning: false })),
+  validateText: jest.fn(() => ''),
+}));
+jest.mock('../../components', () => {
+  const React = require('react');
+  const { Pressable, Text, TextInput, View } = require('react-native');
+  return {
+    AppHeader: ({ title, subtitle, action, onAction }) => <View><Text>{title}</Text>{subtitle ? <Text>{subtitle}</Text> : null}{action ? <Pressable accessibilityRole="button" accessibilityLabel={action} onPress={onAction}><Text>{action}</Text></Pressable> : null}</View>,
+    AppText: ({ children }) => <Text>{children}</Text>,
+    Button: ({ title, onPress, disabled }) => <Pressable accessibilityRole="button" accessibilityLabel={title} disabled={disabled} onPress={onPress}><Text>{title}</Text></Pressable>,
+    Card: ({ children, accessibilityLabel }) => <View accessibilityLabel={accessibilityLabel}>{children}</View>,
+    Chip: ({ children, onPress }) => <Pressable onPress={onPress}><Text>{children}</Text></Pressable>,
+    Notice: ({ children }) => <Text>{children}</Text>,
+    Row: ({ children }) => <View>{children}</View>,
+    Screen: ({ children }) => <View>{children}</View>,
+    Section: ({ title, children }) => <View><Text>{title}</Text>{children}</View>,
+    StatePanel: ({ title }) => <Text>{title}</Text>,
+    TextField: ({ label, ...props }) => <TextInput accessibilityLabel={label} {...props} />,
+  };
+});
+
+const idleQuery = (data) => ({
+  data,
+  loading: false,
+  refreshing: false,
+  error: null,
+  refresh: jest.fn(async () => data),
+  reload: jest.fn(async () => data),
+});
+
+describe('redesigned interaction closures', () => {
+  afterEach(async () => { await cleanup(); });
+
+  it('makes the listening CTA issue an observable refresh', async () => {
+    const query = idleQuery({ items: [], nextCursor: null });
+    usePosts.mockReturnValue(query);
+    coinsApi.summary.mockResolvedValue({ balance: 3 });
+    const view = await render(<DiscoverScreen navigation={{ navigate: jest.fn() }} />);
+
+    await act(async () => { fireEvent.press(view.getByRole('button', { name: '安静听一听' })); });
+
+    expect(query.refresh).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(view.getByText('已换一批树洞，可以慢慢看看。')).toBeTruthy());
+  });
+
+  it('blocks a PostDetail author through a purpose-limited post target', async () => {
+    useSession.mockReturnValue({ user: { id: '1' } });
+    usePost.mockReturnValue({ ...idleQuery(null), data: { id: '9', authorId: '42', text: '需要有人听一听', remaining: 1, createdAt: new Date().toISOString() } });
+    safetyApi.blockTarget.mockResolvedValue({ active: true });
+    const view = await render(<PostDetailScreen route={{ params: { postId: '9' } }} navigation={{ navigate: jest.fn(), goBack: jest.fn() }} />);
+
+    await act(async () => { fireEvent.press(view.getByRole('button', { name: '安全' })); });
+    await waitFor(() => expect(view.getByRole('button', { name: '屏蔽这位用户' })).toBeTruthy());
+    await act(async () => { fireEvent.press(view.getByRole('button', { name: '屏蔽这位用户' })); });
+    await act(async () => { fireEvent.press(view.getByRole('button', { name: '确认屏蔽' })); });
+
+    expect(safetyApi.blockTarget).toHaveBeenCalledWith('post', '9');
+    await waitFor(() => expect(view.getByText('已屏蔽这位用户。之后不会再向你展示对方的新内容。')).toBeTruthy());
+  });
+
+  it('renders readOnly conversations as read-only in Messages', async () => {
+    useSession.mockReturnValue({ user: { id: '1' } });
+    useMessagesOverview.mockReturnValue({
+      invitations: idleQuery({ items: [], nextCursor: null }),
+      conversations: idleQuery({ items: [{ id: '7', readOnly: true, nickname: '匿名旅人', postSummary: '一条树洞', lastMessage: '' }], nextCursor: null }),
+    });
+    const view = await render(<MessagesScreen navigation={{ navigate: jest.fn() }} />);
+    await waitFor(() => expect(view.getByText(/会话已只读/)).toBeTruthy());
+  });
+
+  it('offers independent report and block actions on an invitation', async () => {
+    useSession.mockReturnValue({ user: { id: '1' } });
+    useMessagesOverview.mockReturnValue({
+      invitations: idleQuery({ items: [{ id: '8', status: 'pending', role: 'author', inviterId: '2', postAuthorId: '1', firstMessage: '我愿意听' }], nextCursor: null }),
+      conversations: idleQuery({ items: [], nextCursor: null }),
+    });
+    safetyApi.blockTarget.mockResolvedValue({ active: true });
+    const navigation = { navigate: jest.fn() };
+    const view = await render(<MessagesScreen navigation={navigation} />);
+
+    await act(async () => { fireEvent.press(view.getByRole('button', { name: '安全操作' })); });
+    await waitFor(() => expect(view.getByRole('button', { name: '举报这条邀请' })).toBeTruthy());
+    await act(async () => { fireEvent.press(view.getByRole('button', { name: '屏蔽这位用户' })); });
+    await act(async () => { fireEvent.press(view.getByRole('button', { name: '确认屏蔽' })); });
+
+    expect(safetyApi.blockTarget).toHaveBeenCalledWith('invitation', '8');
+  });
+
+  it('makes the Chat header safety action open a working action card', async () => {
+    useSession.mockReturnValue({ user: { id: '1' } });
+    useConversation.mockReturnValue({
+      conversation: { id: '7', otherUserId: '2', readOnly: false },
+      messages: [],
+      loading: false,
+      error: null,
+      nextCursor: null,
+      reload: jest.fn(async () => {}),
+      loadOlder: jest.fn(),
+      send: jest.fn(),
+    });
+    safetyApi.blockTarget.mockResolvedValue({ active: true });
+    const view = await render(<ChatScreen route={{ params: { conversationId: '7' } }} navigation={{ navigate: jest.fn() }} />);
+
+    await act(async () => { fireEvent.press(view.getByRole('button', { name: '安全' })); });
+    await waitFor(() => expect(view.getByRole('button', { name: '举报这段会话' })).toBeTruthy());
+    await act(async () => { fireEvent.press(view.getByRole('button', { name: '屏蔽并结束互动' })); });
+    await act(async () => { fireEvent.press(view.getByRole('button', { name: '确认屏蔽并结束' })); });
+
+    expect(safetyApi.blockTarget).toHaveBeenCalledWith('conversation', '7');
+  });
+
+  it('reads agreement versions from session authority', async () => {
+    useSession.mockReturnValue({ acceptedAgreementVersion: 'v2', requiredAgreementVersion: 'v3' });
+    useBlocks.mockReturnValue(idleQuery({ items: [], nextCursor: null }));
+    const view = await render(<SafetyCenterScreen />);
+    await waitFor(() => expect(view.getByText(/已接受版本：v2.*当前版本：v3/)).toBeTruthy());
+  });
+});

@@ -1,0 +1,54 @@
+# generated: 2026-08-04
+# last_updated: 2026-08-05
+# project: treehole-app
+# project_key: NOKEY
+# tracking_system: file-system
+# story_location: _bmad-output/implementation-artifacts
+
+# STATUS DEFINITIONS:
+# Epic: backlog -> in-progress -> done
+# Story: backlog -> ready-for-dev -> in-progress -> review -> done
+# Retrospective: optional <-> done
+
+generated: 2026-08-04
+last_updated: 2026-08-05
+project: treehole-app
+project_key: NOKEY
+tracking_system: file-system
+story_location: _bmad-output/implementation-artifacts
+
+development_status:
+  epic-1: done
+  1-1-from-clean-environment-start-controlled-prototype: done
+  1-2-repeatable-migrations-and-safe-demo-reset: done
+  1-3-transaction-isolated-database-tests: done
+  1-4-quiet-hollow-shared-ui-foundation: done
+  1-5-inheritable-safe-api-boundary: done
+  1-6-restore-session-and-demo-login: done
+  1-7-age-and-community-agreement: done
+  epic-1-retrospective: optional
+  epic-2: done
+  2-1-browse-bounded-treehole-batch: done
+  2-2-explainable-discovery-filters: done
+  2-3-compose-and-restore-post-draft: done
+  2-4-cost-aware-reliable-publish: done
+  epic-2-retrospective: optional
+  epic-3: done
+  3-1-reliably-expire-pending-invitations: done
+  3-2-understand-post-detail-and-eligibility: done
+  3-3-atomically-create-listening-invitation: done
+  3-4-accept-reject-or-cancel-invitation: done
+  epic-3-retrospective: optional
+  epic-4: done
+  4-1-handle-invitations-and-conversations: done
+  4-2-page-through-one-to-one-messages: done
+  4-3-send-and-retry-messages: done
+  4-4-block-and-manage-read-only-boundary: done
+  4-5-submit-privacy-limited-report: done
+  epic-4-retrospective: optional
+  epic-5: done
+  5-1-view-partitioned-profile: done
+  5-2-versioned-anonymous-profile-edit: done
+  5-3-daily-top-up-and-coin-ledger: done
+  5-4-review-help-and-fully-log-out: done
+  epic-5-retrospective: optional

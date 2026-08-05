@@ -2,13 +2,20 @@
   "name": "treehole-app",
   "version": "1.0.0",
   "main": "index.js",
+  "engines": {
+    "node": ">=22.13"
+  },
   "dependencies": {
+    "@expo/vector-icons": "^15.0.2",
     "@react-native-async-storage/async-storage": "2.2.0",
     "@react-navigation/bottom-tabs": "^7.18.14",
     "@react-navigation/native": "^7.3.14",
     "@react-navigation/native-stack": "^7.18.6",
     "bcryptjs": "^3.0.3",
-    "expo": "~57.0.9",
+    "expo": "~57.0.10",
+    "expo-crypto": "~57.0.1",
+    "expo-font": "~57.0.1",
+    "expo-secure-store": "~57.0.1",
     "expo-status-bar": "~57.0.1",
     "express": "^5.2.1",
     "jsonwebtoken": "^9.0.3",
@@ -24,7 +31,22 @@
     "start": "expo start",
     "android": "expo start --android",
     "ios": "expo start --ios",
-    "web": "expo start --web"
+    "web": "expo start --web",
+    "server": "node server/src/server.js",
+    "db:migrate": "node server/src/db/migrate.js",
+    "db:seed": "node server/src/db/demo.js seed",
+    "db:reset": "node server/src/db/demo.js reset",
+    "expire-invitations": "node server/src/db/expire.js",
+    "test": "jest --runInBand",
+    "test:server": "node --test --test-concurrency=1 server/test/*.test.js",
+    "test:all": "npm test -- --watch=false && npm run test:server",
+    "check:expo": "expo install --check && npx expo-doctor",
+    "build:web": "expo export --platform web"
   },
-  "private": true
+  "private": true,
+  "devDependencies": {
+    "@testing-library/react-native": "^14.0.1",
+    "jest": "~29.7.0",
+    "jest-expo": "~57.0.3"
+  }
 }

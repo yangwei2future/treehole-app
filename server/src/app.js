@@ -1,0 +1,91 @@
+const express = require('express');
+const path = require('path');
+const fs = require('fs');
+const { requestContext, cors, authenticate, requireCurrentAgreement, createRateLimiter, errorHandler } = require('./middleware');
+const { requireIdempotencyKey } = require('./utils/contracts');
+const { Repositories } = require('./repositories');
+const { UnitOfWork } = require('./db/unitOfWork');
+const { createServices } = require('./services');
+
+const route = (handler) => (req, res, next) => Promise.resolve(handler(req, res)).catch(next);
+const ok = (res, data, status = 200) => res.status(status).json({ code: 0, data });
+const REQUIRED_SCHEMA_VERSION = '004_report_reason_codes.sql';
+
+function createApp(deps) {
+  const { pool, config } = deps;
+  const repos = deps.repos || new Repositories();
+  const unitOfWork = deps.unitOfWork || new UnitOfWork(pool);
+  const services = deps.services || createServices({ pool, unitOfWork, repos, config, clock: deps.clock });
+  const auth = authenticate({ jwtSecret: config.jwtSecret, pool });
+  const productAccess = [auth, requireCurrentAgreement({ pool })];
+  const operationLimit = (operation, limit = 30) => createRateLimiter({ limit, key: (req) => `${req.userId}:${operation}` });
+  const loginLimit = createRateLimiter({ limit: 8, key: (req) => req.ip });
+  const agreementLimit = operationLimit('agreement.accept', 8);
+  const postLimit = operationLimit('post.write', 12);
+  const invitationLimit = operationLimit('invitation.write', 20);
+  const messageLimit = operationLimit('message.send', 30);
+  const blockLimit = operationLimit('block.write', 12);
+  const profileLimit = operationLimit('profile.write', 8);
+  const coinLimit = operationLimit('coin.refresh', 8);
+  const reportLimit = operationLimit('report.create', 12);
+  const app = express();
+  app.set('trust proxy', false);
+  app.disable('x-powered-by');
+  app.use(requestContext, cors(config.allowedOrigins), express.json({ limit: '32kb' }));
+
+  app.get('/health', (_req, res) => ok(res, { status: 'ok' }));
+  app.get('/ready', route(async (_req, res) => {
+    const applied = await pool.query('SELECT version FROM schema_migrations WHERE version=$1', [REQUIRED_SCHEMA_VERSION]);
+    if (!applied.rows[0]) return res.status(503).json({ code: 'NOT_READY', message: '数据库尚未迁移到所需版本' });
+    return ok(res, { status: 'ready', schema_version: applied.rows[0].version });
+  }));
+
+  app.post('/api/auth/login', loginLimit, route(async (req, res) => ok(res, await services.login({ ...req.body, key: requireIdempotencyKey(req) }))));
+  app.get('/api/session', auth, route(async (req, res) => ok(res, await services.session(req.userId))));
+  app.post('/api/agreements', auth, agreementLimit, route(async (req, res) => ok(res, await services.acceptAgreement(req.userId, req.body.version, requireIdempotencyKey(req)))));
+
+  // All product data routes require the server-authoritative current agreement.
+  // Login, session bootstrap and agreement acceptance remain reachable without it.
+  app.get('/api/posts', ...productAccess, route(async (req, res) => ok(res, await services.listPosts(req.userId, req.query))));
+  app.post('/api/posts', ...productAccess, postLimit, route(async (req, res) => ok(res, await services.publishPost(req.userId, req.body, requireIdempotencyKey(req)), 201)));
+  app.get('/api/posts/:id', ...productAccess, route(async (req, res) => ok(res, await services.getPost(req.userId, req.params.id))));
+  app.post('/api/posts/:id/invitations', ...productAccess, invitationLimit, route(async (req, res) => ok(res, await services.createInvitation(req.userId, req.params.id, req.body, requireIdempotencyKey(req)), 201)));
+
+  app.get('/api/invitations', ...productAccess, route(async (req, res) => ok(res, await services.listInvitations(req.userId))));
+  for (const action of ['accept','reject','cancel']) app.post(`/api/invitations/:id/${action}`, ...productAccess, invitationLimit, route(async (req, res) => ok(res, await services.transitionInvitation(req.userId, req.params.id, action, requireIdempotencyKey(req)))));
+
+  app.get('/api/conversations', ...productAccess, route(async (req, res) => ok(res, await services.listConversations(req.userId))));
+  app.get('/api/conversations/:id/messages', ...productAccess, route(async (req, res) => ok(res, await services.listMessages(req.userId, req.params.id, req.query))));
+  app.post('/api/conversations/:id/messages', ...productAccess, messageLimit, route(async (req, res) => ok(res, await services.sendMessage(req.userId, req.params.id, req.body, requireIdempotencyKey(req)), 201)));
+
+  app.get('/api/blocks', ...productAccess, route(async (req, res) => ok(res, await services.listBlocks(req.userId))));
+  app.post('/api/blocks', ...productAccess, blockLimit, route(async (req, res) => ok(res, req.body.target_type
+    ? await services.setBlockTarget(req.userId, req.body.target_type, req.body.target_id, requireIdempotencyKey(req))
+    : await services.setBlock(req.userId, req.body.blocked_user_id, true, requireIdempotencyKey(req)))));
+  app.delete('/api/blocks/:userId', ...productAccess, blockLimit, route(async (req, res) => ok(res, await services.setBlock(req.userId, req.params.userId, false, requireIdempotencyKey(req)))));
+
+  app.get('/api/profile', ...productAccess, route(async (req, res) => ok(res, await services.profile(req.userId))));
+  app.put('/api/profile', ...productAccess, profileLimit, route(async (req, res) => ok(res, await services.updateProfile(req.userId, req.body, req.get('If-Match')))));
+  app.get('/api/coins/summary', ...productAccess, route(async (req, res) => ok(res, await services.coinSummary(req.userId))));
+  app.post('/api/coins/refresh', ...productAccess, coinLimit, route(async (req, res) => ok(res, await services.refreshCoins(req.userId, requireIdempotencyKey(req)))));
+  app.get('/api/coins/ledger', ...productAccess, route(async (req, res) => ok(res, await services.ledger(req.userId, req.query))));
+  app.post('/api/reports', ...productAccess, reportLimit, route(async (req, res) => ok(res, await services.report(req.userId, req.body, requireIdempotencyKey(req)), 201)));
+
+  // Compatibility aliases for the brownfield client while it migrates to v2 paths.
+  app.get('/api/user/profile', ...productAccess, route(async (req, res) => ok(res, await services.profile(req.userId))));
+  app.put('/api/user/profile', ...productAccess, profileLimit, route(async (req, res) => ok(res, await services.updateProfile(req.userId, req.body, req.get('If-Match')))));
+
+  // API misses must never fall through to the Web SPA, even when dist exists.
+  app.use('/api', (_req, res) => res.status(404).json({ code: 'NOT_FOUND', message: '接口不存在' }));
+
+  const dist = path.join(__dirname, '..', '..', 'dist');
+  if (fs.existsSync(dist)) {
+    app.use(express.static(dist));
+    app.get('*splat', (_req, res) => res.sendFile(path.join(dist, 'index.html')));
+  }
+  app.use((_req, res) => res.status(404).json({ code: 'NOT_FOUND', message: '接口不存在' }));
+  app.use(errorHandler);
+  return app;
+}
+
+module.exports = { createApp };

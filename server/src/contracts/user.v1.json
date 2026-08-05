@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "UserV1",
+  "type": "object",
+  "required": ["id", "nickname", "bio", "city", "gender", "tier", "version"],
+  "properties": {
+    "id": { "type": "string", "pattern": "^[0-9]+$" },
+    "nickname": { "type": "string" },
+    "bio": { "type": "string" },
+    "city": { "type": ["string", "null"] },
+    "gender": { "type": ["string", "null"] },
+    "tier": { "enum": ["FREE", "L1", "L2"] },
+    "version": { "type": "integer", "minimum": 1 }
+  },
+  "additionalProperties": false
+}

@@ -8,7 +8,7 @@ export default function HomeScreen({ navigation }) {
 
   const login = async () => {
     if (!phone) return Alert.alert('请输入手机号');
-    const r = await auth.login(phone, code || '0000');
+    const r = await auth.login(phone, code || '246810');
     if (r.code === 0) { setToken(r.token); navigation.replace('Gate'); }
     else Alert.alert(r.message);
   };
@@ -18,7 +18,7 @@ export default function HomeScreen({ navigation }) {
       <Text style={s.title}>树洞</Text>
       <Text style={s.subtitle}>把想说的话，放进树洞里</Text>
       <TextInput style={s.input} placeholder="手机号" value={phone} onChangeText={setPhone} keyboardType="phone-pad" />
-      <TextInput style={s.input} placeholder="验证码（测试填 0000）" value={code} onChangeText={setCode} keyboardType="number-pad" />
+      <TextInput style={s.input} placeholder="验证码（演示填 246810）" value={code} onChangeText={setCode} keyboardType="number-pad" />
       <TouchableOpacity style={s.btn} onPress={login}><Text style={s.btnText}>登录</Text></TouchableOpacity>
     </View>
   );
