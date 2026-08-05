@@ -13,6 +13,11 @@ function readConfig(env = process.env) {
     host: env.HOST || '127.0.0.1',
     port: Number(env.PORT || 3001),
     requiredAgreementVersion: env.AGREEMENT_VERSION || '2026-08-04',
+    trustProxy: env.TRUST_PROXY === 'true',
+    geoIpLookupUrl: env.GEOIP_LOOKUP_URL || 'https://ipapi.co/{ip}/json/',
+    geoIpTimeoutMs: Number(env.GEOIP_TIMEOUT_MS || 2000),
+    avatarStorageDir: env.AVATAR_STORAGE_DIR || require('node:path').join(__dirname, '..', 'storage', 'avatars'),
+    messageImageStorageDir: env.MESSAGE_IMAGE_STORAGE_DIR || require('node:path').join(__dirname, '..', 'storage', 'messages'),
   };
 }
 

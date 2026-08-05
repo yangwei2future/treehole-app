@@ -2,6 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { configureHttp, sessionApi } from '../services/api';
 import { sessionStorage } from './storage';
+import { disconnectRealtime } from '../services/realtime';
 
 const SessionContext = createContext(null);
 const AGREEMENT_CACHE_KEY = 'quiet-hollow.agreement-version';
@@ -67,6 +68,7 @@ export function SessionProvider({
   stateRef.current = state;
 
   const becomeAnonymous = useCallback(async () => {
+    disconnectRealtime();
     try {
       await storage.removeToken();
     } finally {
@@ -163,6 +165,7 @@ export function SessionProvider({
   }, [asyncStorage, client]);
 
   const logout = useCallback(async () => {
+    disconnectRealtime();
     const userId = stateRef.current.user?.id;
     try {
       await Promise.all([

@@ -1,11 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { AppHeader, AppText, Button, Card, Notice, Screen, StatePanel, TextField } from '../components';
+import { Ionicons } from '@expo/vector-icons';
+import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { AppText, Button, Card, ChatComposer, Notice, Screen, StatePanel, UserAvatar } from '../components';
 import { useSession } from '../session/SessionContext';
 import usePost from '../features/posts/usePost';
-import { invitationsApi, safetyApi } from '../services/api';
+import { postsApi, safetyApi } from '../services/api';
 import { clearDraft, invitationDraftKey, loadDraft, saveDraft } from '../features/shared/draftStore';
 import { inspectContent, validateText } from '../features/shared/contentGuard';
-import { relativeTime } from './screenUtils';
+import { colors } from '../theme';
 
 export default function PostDetailScreen({ route, navigation }) {
   const postId = typeof route?.params?.postId === 'string' ? route.params.postId : '';
@@ -16,7 +18,6 @@ export default function PostDetailScreen({ route, navigation }) {
   const [response, setResponse] = useState('');
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
-  const [result, setResult] = useState(null);
   const [safetyOpen, setSafetyOpen] = useState(false);
   const [blocking, setBlocking] = useState(false);
   const [confirmBlock, setConfirmBlock] = useState(false);
@@ -32,9 +33,10 @@ export default function PostDetailScreen({ route, navigation }) {
     if (pending) return;
     setPending(true); setError('');
     try {
-      const invitation = await invitationsApi.create(postId, guard.value);
-      setResult(invitation); setResponse(''); await clearDraft(draftKey); await query.reload();
-    } catch (nextError) { setError(nextError?.message || '邀请没有送达，回应草稿仍在这里。'); if (nextError?.status === 409) await query.reload(); }
+      const conversation = await postsApi.startConversation(postId, guard.value);
+      setResponse(''); await clearDraft(draftKey);
+      navigation.replace('Chat', { conversationId:String(conversation.conversationId) });
+    } catch (nextError) { setError(nextError?.message || '消息没有送达，草稿仍在这里。'); if (nextError?.status === 409) await query.reload(); }
     finally { setPending(false); }
   };
 
@@ -42,8 +44,8 @@ export default function PostDetailScreen({ route, navigation }) {
   if (query.loading && !post) return <Screen><StatePanel state="loading" title="正在打开树洞" /></Screen>;
   if (query.error && !post) return <Screen><StatePanel state={query.error.status === 404 ? 'unavailable' : 'error'} title="内容暂时不可用" message={query.error.status === 404 ? '它可能已离开，或你没有访问权限。' : query.error.message} actionLabel="返回" onAction={navigation.goBack} /></Screen>;
 
-  const eligibility = post?.eligibility || post?.eligibilityReason || (post?.isAuthor ? '这是你投递的树洞，不能邀请自己。' : Number(post?.remaining) <= 0 ? '回应名额已满。' : '');
-  const canInvite = post?.canInvite !== false && !eligibility && !result && !blocked;
+  const eligibility = post?.eligibility || post?.eligibilityReason || (post?.isAuthor ? '这是你投递的树洞，不能和自己聊天。' : Number(post?.remaining) <= 0 ? '这棵树洞已经被接走了。' : '');
+  const canInvite = post?.canInvite !== false && !eligibility && !blocked;
   const blockAuthor = async () => {
     if (blocking) return;
     setBlocking(true); setError('');
@@ -54,11 +56,18 @@ export default function PostDetailScreen({ route, navigation }) {
     finally { setBlocking(false); }
   };
   return (
-    <Screen scroll keyboardAvoiding>
-      <AppHeader title={post?.topic || '一条树洞'} subtitle={relativeTime(post?.createdAt)} action="安全" onAction={() => setSafetyOpen((value) => !value)} />
-      {safetyOpen ? <Card>
+    <Screen keyboardAvoiding contentContainerStyle={styles.screenContent}>
+      <View style={styles.header}>
+        <Pressable accessibilityLabel="返回" accessibilityRole="button" onPress={navigation.goBack} style={({ pressed }) => [styles.headerButton, pressed && styles.pressed]}>
+          <Ionicons name="chevron-back" size={28} color={colors.ink} />
+        </Pressable>
+        <View style={styles.headerCopy}><AppText variant="heading" numberOfLines={1} style={styles.headerTitle}>{post?.authorNickname || '匿名旅人'}</AppText>{post?.authorCity ? <AppText variant="meta" color="inkMuted" numberOfLines={1} style={styles.headerCity}>{post.authorCity}</AppText> : null}</View>
+        <Pressable accessibilityLabel="安全" accessibilityRole="button" onPress={() => setSafetyOpen((value) => !value)} style={({ pressed }) => [styles.headerButton, pressed && styles.pressed]}>
+          <Ionicons name="ellipsis-horizontal" size={25} color={colors.ink} />
+        </Pressable>
+      </View>
+      {safetyOpen ? <View style={styles.safetyPanel}><Card>
         <AppText variant="heading">安全操作</AppText>
-        <AppText variant="meta">举报与屏蔽彼此独立。屏蔽后双方未来内容互相隐藏，旧会话不会恢复为可写。</AppText>
         <Button title="举报这条树洞" variant="secondary" onPress={() => navigation.navigate('Report', { targetType: 'post', targetId: postId })} />
         {!post?.isAuthor && !confirmBlock ? <Button title="屏蔽这位用户" variant="danger" onPress={() => setConfirmBlock(true)} disabled={blocking} /> : null}
         {confirmBlock ? <Card>
@@ -66,23 +75,38 @@ export default function PostDetailScreen({ route, navigation }) {
           <Button title="确认屏蔽" variant="danger" onPress={blockAuthor} pending={blocking} disabled={blocking} />
           <Button title="取消" variant="ghost" onPress={() => setConfirmBlock(false)} disabled={blocking} />
         </Card> : null}
-        <Button title="收起安全操作" variant="ghost" onPress={() => setSafetyOpen(false)} />
-      </Card> : null}
+      </Card></View> : null}
       {blocked ? <Notice tone="success" accessibilityLiveRegion="polite">已屏蔽这位用户。之后不会再向你展示对方的新内容。</Notice> : null}
-      <Card>
-        <AppText>{post?.text || post?.content}</AppText>
-        <AppText variant="meta">回应偏好：{post?.responsePreference || '只想被听见'}</AppText>
-        <AppText variant="meta">剩余名额：{post?.remaining ?? '以服务端为准'}</AppText>
-      </Card>
-      <Notice tone="support">倾听邀请消耗 1 枚金币。对方接受后，你们才能继续聊天；拒绝、撤回或 24 小时过期会退款。</Notice>
-      {result ? <Notice tone="success">邀请已送达，正在等待对方回应。接受前不会开启私聊。</Notice> : null}
-      {eligibility ? <StatePanel state="unavailable" title="现在不能发送邀请" message={typeof eligibility === 'string' ? eligibility : '这条树洞目前不可回应。'} /> : null}
-      {canInvite ? <>
-        <TextField label="第一句回应" value={response} onChangeText={setResponse} multiline maxLength={200} helperText={`${response.length}/200 · 先用一句话让对方知道你愿意听`} error={error} />
+      <ScrollView contentContainerStyle={styles.chatArea} keyboardDismissMode="interactive" keyboardShouldPersistTaps="handled">
+        <AppText variant="meta" color="inkMuted" style={styles.systemMessage}>已接到这棵树洞</AppText>
+        <View style={styles.messageRow}>
+          <UserAvatar uri={post?.authorAvatar} size={38} />
+          <View style={styles.leftBubble}>
+            <AppText>{post?.text || post?.content}</AppText>
+          </View>
+        </View>
+        {eligibility ? <StatePanel state="unavailable" title="现在不能开始聊天" message={typeof eligibility === 'string' ? eligibility : '这棵树洞目前不可回应。'} /> : null}
+      </ScrollView>
+      {canInvite ? <View>
         {guard.contactWarning ? <Notice tone="warning">建议删除联系方式，保护彼此身份。</Notice> : null}
         {guard.crisisWarning ? <Notice tone="danger">若有人正处于即时危险，请联系所在地紧急服务。这里不是实时救援服务。</Notice> : null}
-        <Button title="消耗 1 枚金币，发送邀请" onPress={submit} pending={pending} disabled={pending || !guard.valid} />
-      </> : null}
+        <ChatComposer value={response} onChangeText={setResponse} onSend={submit} maxLength={200} pending={pending} disabled={!guard.valid} error={error} />
+      </View> : null}
     </Screen>
   );
 }
+
+const styles=StyleSheet.create({
+  screenContent:{ backgroundColor:'#EDEDED', gap:0, maxWidth:'100%', paddingBottom:0, paddingHorizontal:0 },
+  header:{ alignItems:'center', backgroundColor:'#F7F7F7', borderBottomColor:'#DADADA', borderBottomWidth:StyleSheet.hairlineWidth, flexDirection:'row', height:60, paddingHorizontal:8 },
+  headerButton:{ alignItems:'center', height:48, justifyContent:'center', width:48 },
+  headerCopy:{ alignItems:'center', flex:1, justifyContent:'center' },
+  headerTitle:{ fontSize:17, lineHeight:22, textAlign:'center' },
+  headerCity:{ lineHeight:16, textAlign:'center' },
+  pressed:{ opacity:0.45 },
+  safetyPanel:{ padding:12 },
+  chatArea:{ flexGrow:1, gap:16, padding:16 },
+  systemMessage:{ alignSelf:'center', backgroundColor:'rgba(0,0,0,0.06)', borderRadius:4, overflow:'hidden', paddingHorizontal:8, paddingVertical:3 },
+  messageRow:{ alignItems:'flex-start', flexDirection:'row', gap:10 },
+  leftBubble:{ backgroundColor:'#FFFFFF', borderRadius:8, borderTopLeftRadius:3, flexShrink:1, maxWidth:'72%', paddingHorizontal:13, paddingVertical:10 },
+});

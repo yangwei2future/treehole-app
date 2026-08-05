@@ -2,6 +2,7 @@ const http = require('http');
 const { Pool } = require('pg');
 const { readConfig } = require('./config');
 const { createApp } = require('./app');
+const { attachRealtime } = require('./realtime');
 
 async function startServer(env = process.env) {
   const config = readConfig(env);
@@ -9,18 +10,20 @@ async function startServer(env = process.env) {
   await pool.query('SELECT 1');
   const app = createApp({ pool, config });
   const server = http.createServer(app);
+  const io = attachRealtime({ server, pool, config, services: app.locals.services });
+  app.locals.io = io;
   await new Promise((resolve) => server.listen(config.port, config.host, resolve));
   console.log(JSON.stringify({ code: 'SERVER_STARTED', host: config.host, port: config.port }));
   let closing = false;
   const close = async () => {
     if (closing) return;
     closing = true;
-    await new Promise((resolve) => server.close(resolve));
+    await new Promise((resolve) => io.close(resolve));
     await pool.end();
   };
   process.once('SIGTERM', close);
   process.once('SIGINT', close);
-  return { app, server, pool, close };
+  return { app, server, io, pool, close };
 }
 
 if (require.main === module) {

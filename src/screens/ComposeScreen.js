@@ -21,14 +21,14 @@ export default function ComposeScreen({ navigation }) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   const guard = useMemo(() => inspectContent(text), [text]);
-  const cost = (slots - 1) * 5;
+  const cost = 1;
 
   useEffect(() => {
     let active = true;
     Promise.all([loadDraft(key), coinsApi.summary().catch(() => null)]).then(([draft, coin]) => {
       if (!active) return;
       if (draft) { setTopic(draft.topic || TOPICS[0].value); setPreference(draft.responsePreference || PREFERENCES[0].value); setText(draft.text || ''); setSlots(Number(draft.slots) || 1); setRestored(true); }
-      setBalance(coin?.balance ?? null);
+      setBalance(coin?.publishBalance ?? null);
     });
     return () => { active = false; };
   }, [key]);
@@ -51,7 +51,7 @@ export default function ComposeScreen({ navigation }) {
   const submit = async () => {
     const validation = validateText(text);
     if (validation) return setError(validation);
-    if (balance != null && balance < cost) return setError('金币不足，草稿已经保留。可以减少回应名额后再试。');
+    if (balance != null && balance < cost) return setError('投递币不足，草稿已经保留。');
     if (pending) return;
     setPending(true); setError('');
     try {
@@ -75,13 +75,12 @@ export default function ComposeScreen({ navigation }) {
       {guard.contactWarning ? <Notice tone="warning">文字里好像有联系方式。建议删除后再发布，避免暴露身份。</Notice> : null}
       {guard.crisisWarning ? <Notice tone="danger">如果你或他人正处于即时危险，请立即联系所在地的紧急服务。这里不是实时救援服务。</Notice> : null}
       <Card>
-        <AppText variant="heading">回应名额与费用</AppText>
+        <AppText variant="heading">回应名额</AppText>
         <Row horizontal>{[1, 2, 3].map((value) => <Chip key={value} selected={slots === value} onPress={() => setSlots(value)}>{value} 个</Chip>)}</Row>
-        <AppText>当前余额：{balance == null ? '以服务端为准' : `${balance} 枚`}</AppText>
-        <AppText>本次成本：{cost} 枚（首个免费，额外每个 5 枚）</AppText>
-        {balance != null ? <AppText>提交后预计：{balance - cost} 枚</AppText> : null}
+        <AppText>投递币：{balance == null ? '以服务端为准' : `${balance} 枚`}</AppText>
+        <AppText>本次投递消耗 1 枚</AppText>
       </Card>
-      <Button title="确认投递" onPress={submit} pending={pending} disabled={pending || !guard.valid} />
+      <Button title="消耗 1 枚投递币，确认投递" onPress={submit} pending={pending} disabled={pending || !guard.valid} />
     </Screen>
   );
 }

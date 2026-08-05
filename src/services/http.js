@@ -1,6 +1,7 @@
 import ApiError from './ApiError';
 
 const API_URL = process.env.EXPO_PUBLIC_API_URL || 'http://localhost:3001/api';
+const API_ORIGIN = API_URL.replace(/\/api\/?$/, '');
 let sessionBridge = { getToken: () => null, onUnauthorized: () => {}, onAgreementRequired: () => {} };
 
 export function configureHttp(next = {}) {
@@ -11,10 +12,14 @@ function camelizeKey(key) {
   return key.replace(/_([a-z])/g, (_, letter) => letter.toUpperCase());
 }
 
-export function normalizeDto(value) {
+export function normalizeDto(value, parentKey = '') {
   if (Array.isArray(value)) return value.map(normalizeDto);
   if (!value || typeof value !== 'object') return value;
-  return Object.fromEntries(Object.entries(value).map(([key, item]) => [camelizeKey(key), normalizeDto(item)]));
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => {
+    const normalizedKey=camelizeKey(key);
+    const normalizedValue=typeof item==='string'&&item.startsWith('/uploads/')&&['avatar','authorAvatar','mediaUrl'].includes(normalizedKey)?`${API_ORIGIN}${item}`:normalizeDto(item,normalizedKey);
+    return [normalizedKey,normalizedValue];
+  }));
 }
 
 function safeMessage(status, supplied) {

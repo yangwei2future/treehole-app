@@ -72,8 +72,8 @@ Web linking 使用上述稳定路径。直接访问受保护 URL 时保存 `redi
 | hollow-card | Discover | 整卡进入详情；已满/自己的/已邀请状态不可触发邀请并说明原因 |
 | filter-chips | Discover | 单选；切换取消/忽略旧请求，保留旧列表直到新结果到达 |
 | composer | Compose / Post Detail | 保留草稿；显示字数；退出有未保存确认；联系方式先提示可编辑 |
-| cost-summary | Compose / Post Detail | 在提交前显示余额、此次成本、提交后余额或退款规则 |
-| invitation-card | Messages | 投递者可接受/拒绝；邀请者可撤回；终态不可重复操作 |
+| cost-summary | Compose / Post Detail | 在提交前显示余额、此次成本、提交后余额与不可退款规则 |
+| invitation-card | Messages | 投递者可接受/拒绝；邀请者只能等待、不可撤回；终态不可重复操作 |
 | conversation-row | Messages | 匿名头像、关联树洞、最后消息、时间、状态；无权数据不渲染 |
 | message-composer | Chat | pending 防重；失败保留消息并显示重试；屏蔽时替换为只读说明 |
 | message-bubble | Chat | 按当前用户 ID 判归属；显示发送状态，失败可重试 |
@@ -128,10 +128,10 @@ Compose 草稿使用 AsyncStorage 按 `userId` 隔离；邀请首条回应按 `u
 
 | State | User-facing behavior |
 |---|---|
-| `pending` | 金币和名额已占用；投递者可接受/拒绝，邀请者可撤回；24 小时后过期 |
-| `accepted` | 创建唯一会话；金币与名额成为最终消耗 |
-| `rejected` / `expired` / `cancelled` | 退还 1 金币并释放名额；终态只读 |
-| `blocked` before accept | 退还金币、释放名额并从双方列表隐藏 |
+| `pending` | 已消费 1 金币并占用名额；投递者可接受/拒绝，邀请者只能等待、不可撤回；24 小时后过期 |
+| `accepted` | 创建唯一会话；继续占用名额 |
+| `rejected` / `expired` | 金币不退，释放名额；终态只读。历史 `cancelled` 仅兼容展示 |
+| `blocked` before accept | 金币不退，释放名额并从双方列表隐藏 |
 | block after accept | 不退款、不释放名额；旧会话永久只读。解除只恢复未来内容可见性，重新聊天必须通过新邀请与双向同意 |
 
 ## Interaction Primitives
@@ -208,7 +208,7 @@ Failure: 余额不足或网络失败时，费用摘要/页面错误解释原因�
 2. 详情显示回应偏好、剩余名额和 1 金币成本。
 3. 木木写一段回应，确认“对方接受后才能聊天”。
 4. 请求原子创建 pending 邀请。
-5. **Climax：** 页面显示等待接受、24 小时过期与退款规则；没有误以为已进入私聊。
+5. **Climax：** 页面显示等待接受、24 小时过期与金币不退规则；没有误以为已进入私聊。
 
 Failure: 金币不足给出余额去向；名额被并发占满返回 409，刷新详情但保留回应草稿。
 

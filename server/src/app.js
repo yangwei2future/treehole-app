@@ -3,19 +3,26 @@ const path = require('path');
 const fs = require('fs');
 const { requestContext, cors, authenticate, requireCurrentAgreement, createRateLimiter, errorHandler } = require('./middleware');
 const { requireIdempotencyKey } = require('./utils/contracts');
+const { resolveCityFromRequest } = require('./utils/geoIp');
 const { Repositories } = require('./repositories');
 const { UnitOfWork } = require('./db/unitOfWork');
 const { createServices } = require('./services');
+const { LocalAvatarStore } = require('./storage/avatarStore');
+const { LocalMessageImageStore } = require('./storage/messageImageStore');
 
 const route = (handler) => (req, res, next) => Promise.resolve(handler(req, res)).catch(next);
 const ok = (res, data, status = 200) => res.status(status).json({ code: 0, data });
-const REQUIRED_SCHEMA_VERSION = '004_report_reason_codes.sql';
+const REQUIRED_SCHEMA_VERSION = '009_image_messages.sql';
 
 function createApp(deps) {
   const { pool, config } = deps;
   const repos = deps.repos || new Repositories();
   const unitOfWork = deps.unitOfWork || new UnitOfWork(pool);
-  const services = deps.services || createServices({ pool, unitOfWork, repos, config, clock: deps.clock });
+  const avatarRoot = config.avatarStorageDir || path.join(__dirname,'..','storage','avatars');
+  const avatarStore = deps.avatarStore || new LocalAvatarStore({ root:avatarRoot });
+  const messageImageRoot = config.messageImageStorageDir || path.join(__dirname,'..','storage','messages');
+  const messageImageStore = deps.messageImageStore || new LocalMessageImageStore({ root:messageImageRoot });
+  const services = deps.services || createServices({ pool, unitOfWork, repos, config, clock: deps.clock, avatarStore, messageImageStore });
   const auth = authenticate({ jwtSecret: config.jwtSecret, pool });
   const productAccess = [auth, requireCurrentAgreement({ pool })];
   const operationLimit = (operation, limit = 30) => createRateLimiter({ limit, key: (req) => `${req.userId}:${operation}` });
@@ -29,9 +36,19 @@ function createApp(deps) {
   const coinLimit = operationLimit('coin.refresh', 8);
   const reportLimit = operationLimit('report.create', 12);
   const app = express();
-  app.set('trust proxy', false);
+  app.locals.services = services;
+  app.set('trust proxy', config.trustProxy ? 1 : false);
   app.disable('x-powered-by');
-  app.use(requestContext, cors(config.allowedOrigins), express.json({ limit: '32kb' }));
+  app.use(requestContext, cors(config.allowedOrigins));
+  app.put('/api/profile/avatar', express.json({ limit:'768kb' }), ...productAccess, profileLimit, route(async(req,res)=>ok(res,await services.updateAvatar(req.userId,req.body.avatar))));
+  app.post('/api/conversations/:id/images', express.json({ limit:'5mb' }), ...productAccess, messageLimit, route(async(req,res)=> {
+    const message = await services.sendImage(req.userId, req.params.id, req.body, requireIdempotencyKey(req));
+    const payload = { ...message, senderId:message.sender_id, createdAt:message.created_at, mediaUrl:message.media_url, conversationId:String(req.params.id) };
+    delete payload.sender_id; delete payload.created_at; delete payload.media_url;
+    req.app.locals.io?.to(`conversation:${req.params.id}`).except(`user:${req.userId}`).emit('message:new', payload);
+    return ok(res, message, 201);
+  }));
+  app.use(express.json({ limit: '32kb' }));
 
   app.get('/health', (_req, res) => ok(res, { status: 'ok' }));
   app.get('/ready', route(async (_req, res) => {
@@ -40,7 +57,7 @@ function createApp(deps) {
     return ok(res, { status: 'ready', schema_version: applied.rows[0].version });
   }));
 
-  app.post('/api/auth/login', loginLimit, route(async (req, res) => ok(res, await services.login({ ...req.body, key: requireIdempotencyKey(req) }))));
+  app.post('/api/auth/login', loginLimit, route(async (req, res) => ok(res, await services.login({ ...req.body, city:await resolveCityFromRequest(req, config), key: requireIdempotencyKey(req) }))));
   app.get('/api/session', auth, route(async (req, res) => ok(res, await services.session(req.userId))));
   app.post('/api/agreements', auth, agreementLimit, route(async (req, res) => ok(res, await services.acceptAgreement(req.userId, req.body.version, requireIdempotencyKey(req)))));
 
@@ -49,6 +66,8 @@ function createApp(deps) {
   app.get('/api/posts', ...productAccess, route(async (req, res) => ok(res, await services.listPosts(req.userId, req.query))));
   app.post('/api/posts', ...productAccess, postLimit, route(async (req, res) => ok(res, await services.publishPost(req.userId, req.body, requireIdempotencyKey(req)), 201)));
   app.get('/api/posts/:id', ...productAccess, route(async (req, res) => ok(res, await services.getPost(req.userId, req.params.id))));
+  app.post('/api/posts/:id/open', ...productAccess, postLimit, route(async (req, res) => ok(res, await services.openPost(req.userId, req.params.id, requireIdempotencyKey(req)))));
+  app.post('/api/posts/:id/conversation', ...productAccess, messageLimit, route(async (req, res) => ok(res, await services.startConversation(req.userId, req.params.id, req.body, requireIdempotencyKey(req)), 201)));
   app.post('/api/posts/:id/invitations', ...productAccess, invitationLimit, route(async (req, res) => ok(res, await services.createInvitation(req.userId, req.params.id, req.body, requireIdempotencyKey(req)), 201)));
 
   app.get('/api/invitations', ...productAccess, route(async (req, res) => ok(res, await services.listInvitations(req.userId))));
@@ -64,7 +83,10 @@ function createApp(deps) {
     : await services.setBlock(req.userId, req.body.blocked_user_id, true, requireIdempotencyKey(req)))));
   app.delete('/api/blocks/:userId', ...productAccess, blockLimit, route(async (req, res) => ok(res, await services.setBlock(req.userId, req.params.userId, false, requireIdempotencyKey(req)))));
 
-  app.get('/api/profile', ...productAccess, route(async (req, res) => ok(res, await services.profile(req.userId))));
+  app.get('/api/profile', ...productAccess, route(async (req, res) => {
+    await services.syncProfileCity(req.userId, await resolveCityFromRequest(req, config));
+    return ok(res, await services.profile(req.userId));
+  }));
   app.put('/api/profile', ...productAccess, profileLimit, route(async (req, res) => ok(res, await services.updateProfile(req.userId, req.body, req.get('If-Match')))));
   app.get('/api/coins/summary', ...productAccess, route(async (req, res) => ok(res, await services.coinSummary(req.userId))));
   app.post('/api/coins/refresh', ...productAccess, coinLimit, route(async (req, res) => ok(res, await services.refreshCoins(req.userId, requireIdempotencyKey(req)))));
@@ -72,13 +94,18 @@ function createApp(deps) {
   app.post('/api/reports', ...productAccess, reportLimit, route(async (req, res) => ok(res, await services.report(req.userId, req.body, requireIdempotencyKey(req)), 201)));
 
   // Compatibility aliases for the brownfield client while it migrates to v2 paths.
-  app.get('/api/user/profile', ...productAccess, route(async (req, res) => ok(res, await services.profile(req.userId))));
+  app.get('/api/user/profile', ...productAccess, route(async (req, res) => {
+    await services.syncProfileCity(req.userId, await resolveCityFromRequest(req, config));
+    return ok(res, await services.profile(req.userId));
+  }));
   app.put('/api/user/profile', ...productAccess, profileLimit, route(async (req, res) => ok(res, await services.updateProfile(req.userId, req.body, req.get('If-Match')))));
 
   // API misses must never fall through to the Web SPA, even when dist exists.
   app.use('/api', (_req, res) => res.status(404).json({ code: 'NOT_FOUND', message: '接口不存在' }));
 
   const dist = path.join(__dirname, '..', '..', 'dist');
+  app.use('/uploads/avatars', express.static(avatarRoot, { immutable:true, maxAge:'30d' }));
+  app.use('/uploads/messages', express.static(messageImageRoot, { immutable:true, maxAge:'30d' }));
   if (fs.existsSync(dist)) {
     app.use(express.static(dist));
     app.get('*splat', (_req, res) => res.sendFile(path.join(dist, 'index.html')));

@@ -1,7 +1,8 @@
 import React from 'react';
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react-native';
-import DiscoverScreen from '../DiscoverScreen';
+import DiscoverScreen, { greetingForHour } from '../DiscoverScreen';
 import ChatScreen from '../ChatScreen';
+import HistoryMessagesScreen from '../HistoryMessagesScreen';
 import MessagesScreen from '../MessagesScreen';
 import PostDetailScreen from '../PostDetailScreen';
 import SafetyCenterScreen from '../SafetyCenterScreen';
@@ -11,7 +12,7 @@ import useMessagesOverview from '../../features/messages/useMessagesOverview';
 import useBlocks from '../../features/safety/useBlocks';
 import useConversation from '../../features/chat/useConversation';
 import { useSession } from '../../session/SessionContext';
-import { coinsApi, safetyApi } from '../../services/api';
+import { coinsApi, postsApi, safetyApi } from '../../services/api';
 
 jest.mock('../../features/posts/usePosts');
 jest.mock('../../features/posts/usePost');
@@ -21,6 +22,7 @@ jest.mock('../../features/chat/useConversation');
 jest.mock('../../session/SessionContext', () => ({ useSession: jest.fn() }));
 jest.mock('../../services/api', () => ({
   coinsApi: { summary: jest.fn() },
+  postsApi: { open: jest.fn(), startConversation: jest.fn() },
   invitationsApi: { create: jest.fn(), transition: jest.fn() },
   safetyApi: { block: jest.fn(), blockTarget: jest.fn(), unblock: jest.fn() },
 }));
@@ -49,6 +51,8 @@ jest.mock('../../components', () => {
     Section: ({ title, children }) => <View><Text>{title}</Text>{children}</View>,
     StatePanel: ({ title }) => <Text>{title}</Text>,
     TextField: ({ label, ...props }) => <TextInput accessibilityLabel={label} {...props} />,
+    ChatComposer: ({ value, onChangeText, onSend }) => <><TextInput accessibilityLabel="发消息" value={value} onChangeText={onChangeText} /><Pressable accessibilityRole="button" accessibilityLabel="发送" onPress={onSend}><Text>发送</Text></Pressable></>,
+    UserAvatar: () => <View accessibilityLabel="用户头像" />,
   };
 });
 
@@ -64,16 +68,25 @@ const idleQuery = (data) => ({
 describe('redesigned interaction closures', () => {
   afterEach(async () => { await cleanup(); });
 
-  it('makes the listening CTA issue an observable refresh', async () => {
-    const query = idleQuery({ items: [], nextCursor: null });
+  it('uses a greeting that matches the local hour', () => {
+    expect(greetingForHour(8)).toBe('早上好');
+    expect(greetingForHour(12)).toBe('中午好');
+    expect(greetingForHour(15)).toBe('下午好');
+    expect(greetingForHour(20)).toBe('晚上好');
+    expect(greetingForHour(2)).toBe('夜深了');
+  });
+
+  it('lets the user swap an unseen blind treehole', async () => {
+    const query = idleQuery({ items: [{ id:'1', remaining:1 }], nextCursor: null });
+    query.refresh.mockResolvedValue({ items:[{ id:'2', remaining:1 }], nextCursor:null });
     usePosts.mockReturnValue(query);
     coinsApi.summary.mockResolvedValue({ balance: 3 });
     const view = await render(<DiscoverScreen navigation={{ navigate: jest.fn() }} />);
 
-    await act(async () => { fireEvent.press(view.getByRole('button', { name: '安静听一听' })); });
-
+    await waitFor(() => expect(view.getByRole('button', { name:'换一个树洞' })).toBeTruthy());
+    await act(async () => { fireEvent.press(view.getByRole('button', { name:'换一个树洞' })); });
     expect(query.refresh).toHaveBeenCalledTimes(1);
-    await waitFor(() => expect(view.getByText('已换一批树洞，可以慢慢看看。')).toBeTruthy());
+    await waitFor(() => expect(view.getByText('换好了')).toBeTruthy());
   });
 
   it('blocks a PostDetail author through a purpose-limited post target', async () => {
@@ -91,32 +104,29 @@ describe('redesigned interaction closures', () => {
     await waitFor(() => expect(view.getByText('已屏蔽这位用户。之后不会再向你展示对方的新内容。')).toBeTruthy());
   });
 
-  it('renders readOnly conversations as read-only in Messages', async () => {
+  it('moves read-only conversations out of Messages and into history', async () => {
     useSession.mockReturnValue({ user: { id: '1' } });
     useMessagesOverview.mockReturnValue({
       invitations: idleQuery({ items: [], nextCursor: null }),
       conversations: idleQuery({ items: [{ id: '7', readOnly: true, nickname: '匿名旅人', postSummary: '一条树洞', lastMessage: '' }], nextCursor: null }),
     });
-    const view = await render(<MessagesScreen navigation={{ navigate: jest.fn() }} />);
-    await waitFor(() => expect(view.getByText(/会话已只读/)).toBeTruthy());
+    const messages = await render(<MessagesScreen navigation={{ navigate: jest.fn() }} />);
+    await waitFor(() => expect(messages.getByText('还没有消息')).toBeTruthy());
+    await cleanup();
+    const history = await render(<HistoryMessagesScreen navigation={{ navigate: jest.fn(), goBack: jest.fn() }} />);
+    await waitFor(() => expect(history.getByText('匿名旅人')).toBeTruthy());
   });
 
-  it('offers independent report and block actions on an invitation', async () => {
+  it('does not expose the legacy invitation approval flow in Messages', async () => {
     useSession.mockReturnValue({ user: { id: '1' } });
     useMessagesOverview.mockReturnValue({
       invitations: idleQuery({ items: [{ id: '8', status: 'pending', role: 'author', inviterId: '2', postAuthorId: '1', firstMessage: '我愿意听' }], nextCursor: null }),
       conversations: idleQuery({ items: [], nextCursor: null }),
     });
-    safetyApi.blockTarget.mockResolvedValue({ active: true });
     const navigation = { navigate: jest.fn() };
     const view = await render(<MessagesScreen navigation={navigation} />);
-
-    await act(async () => { fireEvent.press(view.getByRole('button', { name: '安全操作' })); });
-    await waitFor(() => expect(view.getByRole('button', { name: '举报这条邀请' })).toBeTruthy());
-    await act(async () => { fireEvent.press(view.getByRole('button', { name: '屏蔽这位用户' })); });
-    await act(async () => { fireEvent.press(view.getByRole('button', { name: '确认屏蔽' })); });
-
-    expect(safetyApi.blockTarget).toHaveBeenCalledWith('invitation', '8');
+    await waitFor(() => expect(view.getByText('还没有消息')).toBeTruthy());
+    expect(view.queryByText('新的倾听邀请')).toBeNull();
   });
 
   it('makes the Chat header safety action open a working action card', async () => {

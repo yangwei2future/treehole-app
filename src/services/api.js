@@ -16,6 +16,8 @@ export const sessionApi = {
 export const postsApi = {
   list: (params = {}, signal) => request(`/posts${queryString(params)}`, { signal }),
   get: (postId, signal) => request(`/posts/${encodeURIComponent(postId)}`, { signal }),
+  open: (postId, options = {}) => command(`/posts/${encodeURIComponent(postId)}/open`, {}, 'post-open', options),
+  startConversation: (postId, text, options = {}) => command(`/posts/${encodeURIComponent(postId)}/conversation`, { text }, 'conversation-start', options),
   create: (input, options = {}) => command('/posts', input, 'post', options),
 };
 
@@ -29,11 +31,13 @@ export const conversationsApi = {
   list: (params = {}, signal) => request(`/conversations${queryString(params)}`, { signal }),
   messages: (conversationId, params = {}, signal) => request(`/conversations/${encodeURIComponent(conversationId)}/messages${queryString(params)}`, { signal }),
   send: (conversationId, text, options = {}) => command(`/conversations/${encodeURIComponent(conversationId)}/messages`, { text }, 'message', options),
+  sendImage: (conversationId, image, options = {}) => command(`/conversations/${encodeURIComponent(conversationId)}/images`, { image }, 'message-image', options),
 };
 
 export const profileApi = {
   get: (signal) => request('/profile', { signal }),
   update: (input, version, signal) => request('/profile', { method: 'PUT', body: input, signal, headers: { 'If-Match': String(version) } }),
+  updateAvatar: (avatar, signal) => request('/profile/avatar', { method:'PUT', body:{ avatar }, signal }),
 };
 
 export const coinsApi = {
