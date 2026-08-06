@@ -22,7 +22,9 @@
     },
     "plugins": [
       "expo-secure-store",
-      "expo-font"
+      "expo-font",
+      "expo-asset",
+      ["expo-image-picker", { "photosPermission": "允许选择一张图片作为匿名头像", "cameraPermission": false, "microphonePermission": false }]
     ]
   }
 }

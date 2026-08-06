@@ -6,5 +6,6 @@ server/.env
 .env.local
 server/package-lock.json
 server/node_modules/
+server/storage/
 *.log
 .expo/

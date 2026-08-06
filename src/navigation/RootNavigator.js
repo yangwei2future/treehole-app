@@ -7,6 +7,7 @@ import ChatScreen from '../screens/ChatScreen';
 import ComposeScreen from '../screens/ComposeScreen';
 import DiscoverScreen from '../screens/DiscoverScreen';
 import EditProfileScreen from '../screens/EditProfileScreen';
+import HistoryMessagesScreen from '../screens/HistoryMessagesScreen';
 import MessagesScreen from '../screens/MessagesScreen';
 import PostDetailScreen from '../screens/PostDetailScreen';
 import ProfileScreen from '../screens/ProfileScreen';
@@ -18,8 +19,8 @@ const Stack = createNativeStackNavigator();
 const Tab = createBottomTabNavigator();
 
 const TAB_ICONS = {
-  Discover: ['leaf-outline', 'leaf'],
-  Messages: ['chatbubbles-outline', 'chatbubbles'],
+  Messages: ['chatbubble-outline', 'chatbubble'],
+  Discover: ['sparkles-outline', 'sparkles'],
   Profile: ['person-circle-outline', 'person-circle'],
 };
 
@@ -40,38 +41,43 @@ function TabIcon({ routeName, focused, color }) {
 export function MainTabs() {
   return (
     <Tab.Navigator
-      initialRouteName={ROUTES.Discover}
+      initialRouteName={ROUTES.Messages}
       screenOptions={({ route }) => ({
         headerShown: false,
         tabBarActiveTintColor: colors.primary,
         tabBarInactiveTintColor: colors.inkMuted,
         tabBarLabelStyle: {
           ...typography.label,
-          fontSize: 12,
-          lineHeight: 16,
-          marginBottom: 2,
+          fontSize: 11,
+          lineHeight: 15,
+          marginTop: 3,
         },
         tabBarStyle: {
-          backgroundColor: colors.surface,
-          borderTopColor: colors.border,
-          height: 64,
-          paddingTop: 6,
-          paddingBottom: 8,
+          backgroundColor: 'rgba(255, 255, 255, 0.96)',
+          borderTopColor: 'rgba(229, 225, 234, 0.72)',
+          height: 72,
+          paddingTop: 8,
+          paddingBottom: 10,
+          shadowColor: '#4A3E68',
+          shadowOffset: { width: 0, height: -6 },
+          shadowOpacity: 0.06,
+          shadowRadius: 20,
+          elevation: 12,
         },
-        tabBarIconStyle: { marginTop: 2 },
-        tabBarItemStyle: { height: 56 },
+        tabBarIconStyle: { marginTop: 1 },
+        tabBarItemStyle: { height: 54 },
         tabBarIcon: (props) => <TabIcon routeName={route.name} {...props} />,
       })}
     >
       <Tab.Screen
-        name={ROUTES.Discover}
-        component={DiscoverScreen}
-        options={{ title: '发现', tabBarAccessibilityLabel: '发现标签页' }}
-      />
-      <Tab.Screen
         name={ROUTES.Messages}
         component={MessagesScreen}
         options={{ title: '消息', tabBarAccessibilityLabel: '消息标签页' }}
+      />
+      <Tab.Screen
+        name={ROUTES.Discover}
+        component={DiscoverScreen}
+        options={{ title: '发现', tabBarAccessibilityLabel: '发现标签页' }}
       />
       <Tab.Screen
         name={ROUTES.Profile}
@@ -89,6 +95,7 @@ export default function RootNavigator() {
       <Stack.Screen name={ROUTES.Compose} component={ComposeScreen} />
       <Stack.Screen name={ROUTES.PostDetail} component={PostDetailScreen} />
       <Stack.Screen name={ROUTES.Chat} component={ChatScreen} />
+      <Stack.Screen name={ROUTES.HistoryMessages} component={HistoryMessagesScreen} />
       <Stack.Screen name={ROUTES.EditProfile} component={EditProfileScreen} />
       <Stack.Screen name={ROUTES.SafetyCenter} component={SafetyCenterScreen} />
       <Stack.Screen name={ROUTES.Report} component={ReportScreen} options={{ presentation: 'modal' }} />

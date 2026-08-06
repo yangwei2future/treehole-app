@@ -18,7 +18,10 @@ async function seed(pool) {
     const result = await pool.query(`INSERT INTO app_users(phone_hash,nickname,bio,city,gender) VALUES($1,$2,$3,$4,$5) ON CONFLICT(phone_hash) DO UPDATE SET nickname=excluded.nickname RETURNING id`, [phoneHash(row[0]), ...row.slice(1)]);
     userIds.push(result.rows[0].id);
   }
-  await pool.query(`INSERT INTO coin_ledger_v2(user_id,event_type,event_key,amount) SELECT id,'demo_seed','initial',12 FROM app_users ON CONFLICT DO NOTHING`);
+  await pool.query(`INSERT INTO coin_ledger_v2(user_id,event_type,event_key,amount,wallet_type)
+    SELECT id,'demo_seed','receive:initial',15,'receive' FROM app_users ON CONFLICT DO NOTHING`);
+  await pool.query(`INSERT INTO coin_ledger_v2(user_id,event_type,event_key,amount,wallet_type)
+    SELECT id,'demo_seed','publish:initial',15,'publish' FROM app_users ON CONFLICT DO NOTHING`);
   const count = await pool.query('SELECT count(*)::int count FROM posts_v2');
   if (!count.rows[0].count) {
     const posts = [

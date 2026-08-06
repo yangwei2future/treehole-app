@@ -5,7 +5,7 @@ import useFocusQuery from '../shared/useFocusQuery';
 export default function usePosts(filter) {
   const loader = useCallback((signal) => {
     const topic = filter.startsWith('topic:') ? filter.slice(6) : undefined;
-    return postsApi.list({ filter: topic ? 'random' : filter, topic, limit: 20 }, signal);
+    return postsApi.list({ filter: topic ? 'random' : filter, topic, limit: 1 }, signal);
   }, [filter]);
   return useFocusQuery(loader, [filter], { initialData: { items: [], nextCursor: null } });
 }

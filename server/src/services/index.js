@@ -5,10 +5,11 @@ const { canonicalHash, encodeCursor, decodeCursor, guardedText, normalizeText, r
 const { phoneHash } = require('../db/demo');
 
 const iso = (value) => new Date(value).toISOString();
-const userDto = (row) => ({ id:String(row.id), nickname:row.nickname, bio:row.bio, city:row.city, gender:row.gender, tier:row.tier, version:row.profile_version });
-const postDto = (row, userId) => ({ id:String(row.id), topic:row.topic, response_preference:row.response_preference, text:row.body, max_responses:row.max_responses, occupied:Number(row.occupied || 0), remaining:Math.max(0,row.max_responses-Number(row.occupied||0)), is_author:String(row.author_id)===String(userId), created_at:iso(row.created_at) });
+const userDto = (row) => ({ id:String(row.id), nickname:row.nickname, bio:row.bio, city:row.city, gender:row.gender, avatar:row.avatar_data||null, tier:row.tier, version:row.profile_version });
+const postDto = (row, userId) => ({ id:String(row.id), topic:row.topic, response_preference:row.response_preference, text:row.body, author_avatar:row.author_avatar||null, max_responses:row.max_responses, occupied:Number(row.occupied || 0), remaining:Math.max(0,row.max_responses-Number(row.occupied||0)), is_author:String(row.author_id)===String(userId), created_at:iso(row.created_at) });
+const blindPostDto = (row, userId) => { const post=postDto(row,userId); return { id:post.id, max_responses:post.max_responses, occupied:post.occupied, remaining:post.remaining, is_author:post.is_author, created_at:post.created_at }; };
 const invitationDto = (row, userId) => ({ id:String(row.id), post_id:String(row.post_id), first_message:row.first_message, post_summary:(row.post_body||'').slice(0,80), status:row.status, role:String(row.inviter_id)===String(userId)?'inviter':'author', expires_at:iso(row.expires_at), created_at:iso(row.created_at), conversation_id:row.conversation_id?String(row.conversation_id):null });
-const conversationDto = (row) => ({ id:String(row.id), invitation_id:String(row.invitation_id), post_id:String(row.post_id), nickname:row.nickname||'匿名旅人', post_summary:(row.post_body||'').slice(0,80), read_only:row.permanently_read_only, last_message:row.last_message||'', last_message_at:iso(row.last_message_at) });
+const conversationDto = (row) => ({ id:String(row.id), invitation_id:String(row.invitation_id), post_id:String(row.post_id), nickname:row.nickname||'匿名旅人', avatar:row.avatar_data||null, gender:row.gender||null, post_summary:(row.post_body||'').slice(0,80), read_only:row.permanently_read_only, last_message:row.last_message||'', last_message_at:iso(row.last_message_at) });
 
 function restoreIdempotentError(result) {
   const stored = result?.__idempotent_error;
@@ -42,7 +43,7 @@ async function idempotent(db, actorId, operation, key, body, command, responseSt
   return response;
 }
 
-function createServices({ pool, unitOfWork, repos, config, clock = Date }) {
+function createServices({ pool, unitOfWork, repos, config, clock = Date, avatarStore = null }) {
   async function lockUsers(db, ids) {
     const ordered = [...new Set(ids.map(Number))].sort((a, b) => a - b);
     for (const id of ordered) await repos.userById(db, id, true);
@@ -53,7 +54,6 @@ function createServices({ pool, unitOfWork, repos, config, clock = Date }) {
     await db.query(`INSERT INTO blocks(blocker_id,blocked_id,active) VALUES($1,$2,$3) ON CONFLICT(blocker_id,blocked_id) DO UPDATE SET active=excluded.active,updated_at=now()`, [userId,blockedId,active]);
     if (active) {
       const pending = await db.query(`UPDATE invitations SET status='blocked',updated_at=now() WHERE status='pending' AND ((inviter_id=$1 AND post_author_id=$2) OR (inviter_id=$2 AND post_author_id=$1)) RETURNING id,inviter_id`, [userId,blockedId]);
-      for (const inv of pending.rows) await db.query(`INSERT INTO coin_ledger_v2(user_id,event_type,event_key,amount) VALUES($1,'invitation_refund',$2,1) ON CONFLICT DO NOTHING`, [inv.inviter_id,`invitation_refund:${inv.id}`]);
       await db.query(`UPDATE conversations_v2 c SET permanently_read_only=true WHERE EXISTS(SELECT 1 FROM conversation_members a JOIN conversation_members b ON b.conversation_id=a.conversation_id WHERE a.conversation_id=c.id AND a.user_id=$1 AND b.user_id=$2)`, [userId,blockedId]);
     }
     return { blocked_user_id:String(blockedId), active };
@@ -68,21 +68,19 @@ function createServices({ pool, unitOfWork, repos, config, clock = Date }) {
       const locked = await db.query(`SELECT id,inviter_id FROM invitations WHERE id=$1 AND status='pending' AND expires_at<=$2 FOR UPDATE`,[candidate.id,new Date(clock.now())]);
       if (!locked.rows[0]) continue;
       await db.query(`UPDATE invitations SET status='expired',updated_at=now() WHERE id=$1`,[candidate.id]);
-      await db.query(`INSERT INTO coin_ledger_v2(user_id,event_type,event_key,amount) VALUES($1,'invitation_refund',$2,1) ON CONFLICT DO NOTHING`,[locked.rows[0].inviter_id,`invitation_refund:${candidate.id}`]);
     }
     return post;
   }
 
   return {
-    async login({ phone, code, key }) {
+    async login({ phone, code, city, key }) {
       if (!config.demoMode) throw new AppError(403, 'DEMO_LOGIN_DISABLED', '演示登录未开启');
       if (!/^1\d{10}$/.test(String(phone || '')) || String(code || '') !== config.demoCode) throw validation({ phone:['请输入 11 位演示手机号'], code:['验证码不正确'] });
       const outcome = await unitOfWork.withTransaction(async (db) => {
         const hash = phoneHash(phone);
-        let result = await db.query(`INSERT INTO app_users(phone_hash) VALUES($1) ON CONFLICT(phone_hash) DO UPDATE SET updated_at=now() RETURNING id,nickname,bio,city,gender,tier,profile_version`, [hash]);
+        let result = await db.query(`INSERT INTO app_users(phone_hash,city) VALUES($1,$2) ON CONFLICT(phone_hash) DO UPDATE SET city=COALESCE(excluded.city,app_users.city),updated_at=now() RETURNING id,nickname,bio,city,gender,avatar_data,tier,profile_version`, [hash,city||null]);
         const user = result.rows[0];
-        const balance = await repos.balance(db,user.id);
-        if (balance===0) await db.query(`INSERT INTO coin_ledger_v2(user_id,event_type,event_key,amount) VALUES($1,'signup','initial',3) ON CONFLICT DO NOTHING`, [user.id]);
+        await db.query(`INSERT INTO coin_ledger_v2(user_id,event_type,event_key,amount,wallet_type) VALUES($1,'signup','receive:initial',15,'receive'),($1,'signup','publish:initial',15,'publish') ON CONFLICT DO NOTHING`, [user.id]);
         const epoch = (await db.query('SELECT epoch,required_agreement_version FROM runtime_state WHERE singleton=true')).rows[0];
         const accepted = await db.query('SELECT agreement_version FROM agreements WHERE user_id=$1 ORDER BY accepted_at DESC LIMIT 1',[user.id]);
         const data = { token:jwt.sign({ epoch:Number(epoch.epoch) },config.jwtSecret,{subject:String(user.id),expiresIn:'7d'}), user:userDto(user), required_agreement_version:epoch.required_agreement_version, accepted_agreement_version:accepted.rows[0]?.agreement_version||null };
@@ -130,13 +128,34 @@ function createServices({ pool, unitOfWork, repos, config, clock = Date }) {
       }
       const result=await pool.query(`SELECT p.*,${rankSql} rank,COALESCE((SELECT count(*) FROM invitations i WHERE i.post_id=p.id AND i.status IN('pending','accepted')),0)::int occupied FROM posts_v2 p WHERE ${where.join(' AND ')} ORDER BY ${orderSql} LIMIT $2`,params);
       const more=result.rows.length>take, rows=result.rows.slice(0,take), last=rows.at(-1);
-      return {items:rows.map((row)=>postDto(row,userId)),seed,next_cursor:more?encodeCursor(random?{rank:last.rank,id:String(last.id)}:{at:iso(last.created_at),id:String(last.id)}):null};
+      return {items:rows.map((row)=>blindPostDto(row,userId)),seed,next_cursor:more?encodeCursor(random?{rank:last.rank,id:String(last.id)}:{at:iso(last.created_at),id:String(last.id)}):null};
     },
     async getPost(userId,id) {
       return unitOfWork.withTransaction(async(db)=>{
         await reconcileTargetPost(db,id,userId);
-        return postDto(await repos.scopedPost(db,id,userId),userId);
+        const post=await repos.scopedPost(db,id,userId);
+        if(String(post.author_id)!==String(userId)){
+          const opened=await db.query('SELECT 1 FROM post_opens WHERE user_id=$1 AND post_id=$2',[userId,id]);
+          if(!opened.rows[0])throw new AppError(404,'NOT_FOUND','请先打开这个树洞');
+        }
+        return postDto(post,userId);
       });
+    },
+    async openPost(userId,id,key){
+      const outcome=await unitOfWork.withTransaction((db)=>idempotent(db,userId,'post.open.v1',key,{post_id:String(id)},async()=>{
+        await repos.userById(db,userId,true);
+        const post=await reconcileTargetPost(db,id,userId,[userId]);
+        if(String(post.author_id)===String(userId))return postDto({...post,occupied:0},userId);
+        const existing=await db.query('SELECT 1 FROM post_opens WHERE user_id=$1 AND post_id=$2',[userId,id]);
+        if(!existing.rows[0]){
+          if(await repos.balance(db,userId,'receive')<1)throw conflict('INSUFFICIENT_RECEIVE_COINS','收取币不足');
+          await db.query('INSERT INTO post_opens(user_id,post_id) VALUES($1,$2)',[userId,id]);
+          await db.query(`INSERT INTO coin_ledger_v2(user_id,event_type,event_key,amount,wallet_type) VALUES($1,'open_charge',$2,-1,'receive')`,[userId,`open_charge:${id}`]);
+        }
+        const occupied=Number((await db.query(`SELECT count(*)::int occupied FROM invitations WHERE post_id=$1 AND status IN('pending','accepted')`,[id])).rows[0].occupied);
+        return postDto({...post,occupied},userId);
+      }));
+      return restoreIdempotentError(outcome);
     },
     async publishPost(userId,body,key) {
       const topic=['emotion','relationship','work','family','other'].includes(body.topic)?body.topic:null;
@@ -144,10 +163,10 @@ function createServices({ pool, unitOfWork, repos, config, clock = Date }) {
       const text=guardedText(body.text, 'text',1,200), max=Number(body.max_responses||1);
       if(!topic||!pref||!Number.isInteger(max)||max<1||max>3) throw validation({form:['请选择有效主题、回应偏好与名额']});
       const outcome = await unitOfWork.withTransaction(async(db)=>idempotent(db,userId,'post.publish.v1',key,{topic,response_preference:pref,text,max_responses:max},async()=>{
-        const user=await repos.userById(db,userId,true), cost=(max-1)*5, balance=await repos.balance(db,userId);
-        if(balance<cost) throw conflict('INSUFFICIENT_COINS','金币不足');
+        const user=await repos.userById(db,userId,true), balance=await repos.balance(db,userId,'publish');
+        if(balance<1) throw conflict('INSUFFICIENT_PUBLISH_COINS','投递币不足');
         const result=await db.query(`INSERT INTO posts_v2(author_id,topic,response_preference,body,max_responses,city,gender) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING *`,[userId,topic,pref,text,max,user.city,user.gender]);
-        if(cost) await db.query(`INSERT INTO coin_ledger_v2(user_id,event_type,event_key,amount) VALUES($1,'post_slots',$2,$3)`,[userId,`post_slots:${result.rows[0].id}`,-cost]);
+        await db.query(`INSERT INTO coin_ledger_v2(user_id,event_type,event_key,amount,wallet_type) VALUES($1,'post_charge',$2,-1,'publish')`,[userId,`post_charge:${result.rows[0].id}`]);
         return postDto({...result.rows[0],occupied:0},userId);
       },201));
       return restoreIdempotentError(outcome);
@@ -158,12 +177,43 @@ function createServices({ pool, unitOfWork, repos, config, clock = Date }) {
       const outcome = await unitOfWork.withTransaction(async(db)=>idempotent(db,userId,'invitation.create.v1',key,{post_id:String(postId),first_message:firstMessage},async()=>{
         const post=await reconcileTargetPost(db,postId,userId,[userId]);
         if(String(post.author_id)===String(userId)) throw conflict('OWN_POST','不能回应自己的树洞');
+        const opened=await db.query('SELECT 1 FROM post_opens WHERE user_id=$1 AND post_id=$2',[userId,postId]);
+        if(!opened.rows[0]){
+          if(await repos.balance(db,userId,'receive')<1)throw conflict('INSUFFICIENT_RECEIVE_COINS','收取币不足');
+          await db.query('INSERT INTO post_opens(user_id,post_id) VALUES($1,$2)',[userId,postId]);
+          await db.query(`INSERT INTO coin_ledger_v2(user_id,event_type,event_key,amount,wallet_type) VALUES($1,'open_charge',$2,-1,'receive')`,[userId,`open_charge:${postId}`]);
+        }
         const occupied = Number((await db.query(`SELECT count(*)::int occupied FROM invitations WHERE post_id=$1 AND status IN('pending','accepted')`,[postId])).rows[0].occupied);
         if(occupied>=post.max_responses) throw conflict('POST_FULL','回应名额已满');
-        if(await repos.balance(db,userId)<1) throw conflict('INSUFFICIENT_COINS','金币不足');
         let result; try { result=await db.query(`INSERT INTO invitations(post_id,inviter_id,post_author_id,first_message,expires_at) VALUES($1,$2,$3,$4,$5) RETURNING *`,[postId,userId,post.author_id,firstMessage,new Date(clock.now()+24*3600*1000)]); } catch(error){if(error.code==='23505')throw conflict('ALREADY_INVITED','你已经回应过这条树洞');throw error;}
-        await db.query(`INSERT INTO coin_ledger_v2(user_id,event_type,event_key,amount) VALUES($1,'invitation_charge',$2,-1)`,[userId,`invitation_charge:${result.rows[0].id}`]);
         return invitationDto({...result.rows[0],post_body:post.body},userId);
+      },201));
+      return restoreIdempotentError(outcome);
+    },
+    async startConversation(userId,postId,body,key) {
+      const firstMessage=guardedText(body.first_message||body.text,'first_message',1,500);
+      const outcome=await unitOfWork.withTransaction(async(db)=>idempotent(db,userId,'conversation.start.v1',key,{post_id:String(postId),first_message:firstMessage},async()=>{
+        const post=await reconcileTargetPost(db,postId,userId,[userId]);
+        if(String(post.author_id)===String(userId))throw conflict('OWN_POST','不能回应自己的树洞');
+        const opened=await db.query('SELECT 1 FROM post_opens WHERE user_id=$1 AND post_id=$2',[userId,postId]);
+        if(!opened.rows[0])throw conflict('POST_NOT_OPENED','请先打开这个树洞');
+        const occupied=Number((await db.query(`SELECT count(*)::int occupied FROM invitations WHERE post_id=$1 AND status IN('pending','accepted')`,[postId])).rows[0].occupied);
+        if(occupied>=post.max_responses)throw conflict('POST_FULL','回应名额已满');
+        let invitation;
+        try {
+          invitation=(await db.query(`INSERT INTO invitations(post_id,inviter_id,post_author_id,first_message,status,expires_at) VALUES($1,$2,$3,$4,'accepted',$5) RETURNING *`,[postId,userId,post.author_id,firstMessage,new Date(clock.now())])).rows[0];
+        } catch(error) {
+          if(error.code==='23505')throw conflict('ALREADY_CONNECTED','你已经接过这棵树洞');
+          throw error;
+        }
+        const conversation=(await db.query('INSERT INTO conversations_v2(invitation_id) VALUES($1) RETURNING *',[invitation.id])).rows[0];
+        await db.query('INSERT INTO conversation_members(conversation_id,user_id) VALUES($1,$2),($1,$3)',[conversation.id,userId,post.author_id]);
+        await db.query(`INSERT INTO messages_v2(conversation_id,sender_id,body,created_at) VALUES($1,$2,$3,$4)`,[conversation.id,post.author_id,post.body,post.created_at]);
+        const message=(await db.query(`INSERT INTO messages_v2(conversation_id,sender_id,body) VALUES($1,$2,$3) RETURNING id,sender_id,body,created_at`,[conversation.id,userId,firstMessage])).rows[0];
+        return {
+          conversation_id:String(conversation.id),
+          message:{id:String(message.id),sender_id:String(message.sender_id),text:message.body,created_at:iso(message.created_at)},
+        };
       },201));
       return restoreIdempotentError(outcome);
     },
@@ -177,13 +227,11 @@ function createServices({ pool, unitOfWork, repos, config, clock = Date }) {
         if (inv.status !== 'pending') throw conflict('INVITATION_CHANGED', '邀请状态刚刚发生变化');
         if (new Date(inv.expires_at).getTime() <= clock.now()) {
           await db.query(`UPDATE invitations SET status='expired',updated_at=now() WHERE id=$1`, [id]);
-          await db.query(`INSERT INTO coin_ledger_v2(user_id,event_type,event_key,amount) VALUES($1,'invitation_refund',$2,1) ON CONFLICT DO NOTHING`, [inv.inviter_id, `invitation_refund:${inv.id}`]);
-          return { __idempotent_error:{ status:409, code:'INVITATION_EXPIRED', message:'邀请已过期，金币已退回' } };
+          return { __idempotent_error:{ status:409, code:'INVITATION_EXPIRED', message:'邀请已过期' } };
         }
         let status;
         if (action === 'accept' && String(userId) === String(inv.post_author_id)) status = 'accepted';
         else if (action === 'reject' && String(userId) === String(inv.post_author_id)) status = 'rejected';
-        else if (action === 'cancel' && String(userId) === String(inv.inviter_id)) status = 'cancelled';
         else throw new AppError(404, 'NOT_FOUND', '内容不存在或你无权查看');
         await db.query('UPDATE invitations SET status=$2,updated_at=now() WHERE id=$1', [id, status]);
         let conversationId = null;
@@ -191,15 +239,13 @@ function createServices({ pool, unitOfWork, repos, config, clock = Date }) {
           const conv = (await db.query('INSERT INTO conversations_v2(invitation_id) VALUES($1) RETURNING id', [id])).rows[0];
           conversationId = String(conv.id);
           await db.query('INSERT INTO conversation_members(conversation_id,user_id) VALUES($1,$2),($1,$3)', [conv.id, inv.inviter_id, inv.post_author_id]);
-        } else {
-          await db.query(`INSERT INTO coin_ledger_v2(user_id,event_type,event_key,amount) VALUES($1,'invitation_refund',$2,1) ON CONFLICT DO NOTHING`, [inv.inviter_id, `invitation_refund:${inv.id}`]);
         }
         return { ...invitationDto({ ...inv, status }, userId), conversation_id:conversationId };
       }));
       return restoreIdempotentError(result);
     },
-    async expireDue(limit=50){const due=await pool.query(`SELECT id,post_id,inviter_id,post_author_id FROM invitations WHERE status='pending' AND expires_at<=$1 ORDER BY expires_at LIMIT $2`,[new Date(clock.now()),Math.min(Number(limit)||50,100)]);let count=0;for(const row of due.rows)count+=await unitOfWork.withTransaction(async(db)=>{await lockUsers(db,[row.inviter_id,row.post_author_id]);await db.query('SELECT id FROM posts_v2 WHERE id=$1 FOR UPDATE',[row.post_id]);const locked=await db.query(`SELECT id,inviter_id FROM invitations WHERE id=$1 AND status='pending' AND expires_at<=$2 FOR UPDATE`,[row.id,new Date(clock.now())]);if(!locked.rows[0])return 0;await db.query(`UPDATE invitations SET status='expired',updated_at=now() WHERE id=$1`,[row.id]);await db.query(`INSERT INTO coin_ledger_v2(user_id,event_type,event_key,amount) VALUES($1,'invitation_refund',$2,1) ON CONFLICT DO NOTHING`,[locked.rows[0].inviter_id,`invitation_refund:${row.id}`]);return 1;});return {expired:count};},
-    async listConversations(userId){const result=await pool.query(`SELECT c.*,i.post_id,p.body post_body,other.user_id other_user_id,u.nickname,(SELECT body FROM messages_v2 m WHERE m.conversation_id=c.id AND m.content_state='active' ORDER BY m.created_at DESC,m.id DESC LIMIT 1) last_message FROM conversations_v2 c JOIN invitations i ON i.id=c.invitation_id JOIN posts_v2 p ON p.id=i.post_id JOIN conversation_members cm ON cm.conversation_id=c.id AND cm.user_id=$1 JOIN conversation_members other ON other.conversation_id=c.id AND other.user_id<>$1 JOIN app_users u ON u.id=other.user_id ORDER BY c.last_message_at DESC,c.id DESC`,[userId]);return {items:result.rows.map(conversationDto),next_cursor:null};},
+    async expireDue(limit=50){const due=await pool.query(`SELECT id,post_id,inviter_id,post_author_id FROM invitations WHERE status='pending' AND expires_at<=$1 ORDER BY expires_at LIMIT $2`,[new Date(clock.now()),Math.min(Number(limit)||50,100)]);let count=0;for(const row of due.rows)count+=await unitOfWork.withTransaction(async(db)=>{await lockUsers(db,[row.inviter_id,row.post_author_id]);await db.query('SELECT id FROM posts_v2 WHERE id=$1 FOR UPDATE',[row.post_id]);const locked=await db.query(`SELECT id,inviter_id FROM invitations WHERE id=$1 AND status='pending' AND expires_at<=$2 FOR UPDATE`,[row.id,new Date(clock.now())]);if(!locked.rows[0])return 0;await db.query(`UPDATE invitations SET status='expired',updated_at=now() WHERE id=$1`,[row.id]);return 1;});return {expired:count};},
+    async listConversations(userId){const result=await pool.query(`SELECT c.*,i.post_id,p.body post_body,other.user_id other_user_id,u.nickname,u.avatar_data,u.gender,(SELECT body FROM messages_v2 m WHERE m.conversation_id=c.id AND m.content_state='active' ORDER BY m.created_at DESC,m.id DESC LIMIT 1) last_message FROM conversations_v2 c JOIN invitations i ON i.id=c.invitation_id JOIN posts_v2 p ON p.id=i.post_id JOIN conversation_members cm ON cm.conversation_id=c.id AND cm.user_id=$1 JOIN conversation_members other ON other.conversation_id=c.id AND other.user_id<>$1 JOIN app_users u ON u.id=other.user_id ORDER BY c.last_message_at DESC,c.id DESC`,[userId]);return {items:result.rows.map(conversationDto),next_cursor:null};},
     async listMessages(userId,conversationId,{cursor,limit=30}){const conv=await repos.scopedConversation(pool,conversationId,userId);const take=Math.min(Math.max(Number(limit)||30,1),50),decoded=decodeCursor(cursor),params=[conversationId,take+1];let cursorSql='';if(decoded){params.push(decoded.at,decoded.id);cursorSql=`AND (m.created_at,m.id)<($3,$4)`;}const result=await pool.query(`SELECT m.id,m.sender_id,m.body,m.created_at FROM messages_v2 m WHERE m.conversation_id=$1 AND m.content_state='active' ${cursorSql} ORDER BY m.created_at DESC,m.id DESC LIMIT $2`,params);const more=result.rows.length>take,rows=result.rows.slice(0,take),last=rows.at(-1);return {conversation:conversationDto(conv),items:rows.map((row)=>({id:String(row.id),sender_id:String(row.sender_id),text:row.body,created_at:iso(row.created_at)})),next_cursor:more?encodeCursor({at:iso(last.created_at),id:String(last.id)}):null};},
     async sendMessage(userId, conversationId, body, key) {
       const text = guardedText(body.text, 'text', 1, 500);
@@ -238,20 +284,22 @@ function createServices({ pool, unitOfWork, repos, config, clock = Date }) {
       return { items:result.rows.map((row) => ({ user_id:String(row.id), nickname:row.nickname, created_at:iso(row.created_at) })), next_cursor:null };
     },
     async profile(userId){const user=await repos.userById(pool,userId);return userDto(user);},
-    async updateProfile(userId,body,version){if(!/^\d+$/.test(String(version||'')))throw validation({version:['需要有效的 If-Match 版本']});const nickname=guardedText(body.nickname,'nickname',1,20),bio=normalizeText(body.bio||'');if(bio.length>100)throw validation({bio:['简介最多 100 个字符']});const city=normalizeText(body.city||'')||null,gender=body.gender||null;if(city&&city.length>20)throw validation({city:['城市最多 20 个字符']});if(gender&&!['female','male','other'].includes(gender))throw validation({gender:['请选择有效选项']});const result=await pool.query(`UPDATE app_users SET nickname=$1,bio=$2,city=$3,gender=$4,profile_version=profile_version+1,updated_at=now() WHERE id=$5 AND profile_version=$6 RETURNING id,nickname,bio,city,gender,tier,profile_version`,[nickname,bio,city,gender,userId,Number(version)]);if(!result.rows[0])throw conflict('PROFILE_VERSION_CONFLICT','资料已在其他位置更新');return userDto(result.rows[0]);},
-    async coinSummary(userId){return {balance:await repos.balance(pool,userId)};},
+    async syncProfileCity(userId,city){if(!city)return;await pool.query(`UPDATE app_users SET city=$1,updated_at=now() WHERE id=$2 AND city IS DISTINCT FROM $1`,[city,userId]);},
+    async updateAvatar(userId,avatar){if(!avatarStore)throw new AppError(503,'AVATAR_STORAGE_UNAVAILABLE','头像存储暂时不可用');const current=await repos.userById(pool,userId);let stored=null;try{if(avatar)stored=await avatarStore.save(avatar);}catch(error){if(error.message?.startsWith('INVALID_AVATAR'))throw validation({avatar:['头像仅支持 JPG、PNG 或 WebP，且不能超过 2MB']});throw error;}const result=await pool.query(`UPDATE app_users SET avatar_data=$1,updated_at=now() WHERE id=$2 RETURNING id,nickname,bio,city,gender,avatar_data,tier,profile_version`,[stored,userId]);if(current.avatar_data&&current.avatar_data!==stored)await avatarStore.remove(current.avatar_data);return userDto(result.rows[0]);},
+    async updateProfile(userId,body,version){if(!/^\d+$/.test(String(version||'')))throw validation({version:['需要有效的 If-Match 版本']});const nickname=guardedText(body.nickname,'nickname',1,20),bio=normalizeText(body.bio||'');if(bio.length>100)throw validation({bio:['简介最多 100 个字符']});const gender=body.gender||null;if(gender&&!['female','male','other'].includes(gender))throw validation({gender:['请选择有效选项']});const result=await pool.query(`UPDATE app_users SET nickname=$1,bio=$2,gender=$3,profile_version=profile_version+1,updated_at=now() WHERE id=$4 AND profile_version=$5 RETURNING id,nickname,bio,city,gender,avatar_data,tier,profile_version`,[nickname,bio,gender,userId,Number(version)]);if(!result.rows[0])throw conflict('PROFILE_VERSION_CONFLICT','资料已在其他位置更新');return userDto(result.rows[0]);},
+    async coinSummary(userId){const receive=await repos.balance(pool,userId,'receive'),publish=await repos.balance(pool,userId,'publish');return {balance:receive,receive_balance:receive,publish_balance:publish};},
     async refreshCoins(userId, key) {
       const outcome = await unitOfWork.withTransaction((db) => idempotent(db, userId, 'coin.refresh.v1', key, {}, async () => {
         const user = await repos.userById(db, userId, true);
-        const balance = await repos.balance(db, userId);
-        const allowance = { FREE:3, L1:10, L2:25 }[user.tier];
+        const receive = await repos.balance(db,userId,'receive'), publish = await repos.balance(db,userId,'publish');
+        const allowance = 15;
         const date = new Intl.DateTimeFormat('en-CA', { timeZone:'Asia/Shanghai', year:'numeric', month:'2-digit', day:'2-digit' }).format(new Date(clock.now()));
-        await db.query(`INSERT INTO coin_ledger_v2(user_id,event_type,event_key,amount,business_date) VALUES($1,'daily_refresh',$2,$3,$4) ON CONFLICT DO NOTHING`, [userId,`daily_refresh:${date}`,Math.max(0,allowance-balance),date]);
-        return { balance:await repos.balance(db,userId), business_date:date, allowance };
+        await db.query(`INSERT INTO coin_ledger_v2(user_id,event_type,event_key,amount,business_date,wallet_type) VALUES($1,'daily_refresh',$2,$3,$4,'receive'),($1,'daily_refresh',$5,$6,$4,'publish') ON CONFLICT DO NOTHING`, [userId,`receive:${date}`,Math.max(0,allowance-receive),date,`publish:${date}`,Math.max(0,allowance-publish)]);
+        return { receive_balance:await repos.balance(db,userId,'receive'), publish_balance:await repos.balance(db,userId,'publish'), business_date:date, allowance };
       }));
       return restoreIdempotentError(outcome);
     },
-    async ledger(userId,{cursor,limit=20}){const take=Math.min(Math.max(Number(limit)||20,1),50),decoded=decodeCursor(cursor),params=[userId,take+1];let cursorSql='';if(decoded){params.push(decoded.at,decoded.id);cursorSql='AND (created_at,id)<($3,$4)';}const result=await pool.query(`SELECT id,event_type,amount,created_at FROM coin_ledger_v2 WHERE user_id=$1 ${cursorSql} ORDER BY created_at DESC,id DESC LIMIT $2`,params);const more=result.rows.length>take,rows=result.rows.slice(0,take),last=rows.at(-1);return {balance:await repos.balance(pool,userId),items:rows.map((row)=>({id:String(row.id),event_type:row.event_type,amount:row.amount,created_at:iso(row.created_at)})),next_cursor:more?encodeCursor({at:iso(last.created_at),id:String(last.id)}):null};},
+    async ledger(userId,{cursor,limit=20}){const take=Math.min(Math.max(Number(limit)||20,1),50),decoded=decodeCursor(cursor),params=[userId,take+1];let cursorSql='';if(decoded){params.push(decoded.at,decoded.id);cursorSql='AND (created_at,id)<($3,$4)';}const result=await pool.query(`SELECT id,event_type,wallet_type,amount,created_at FROM coin_ledger_v2 WHERE user_id=$1 AND wallet_type IN('receive','publish') ${cursorSql} ORDER BY created_at DESC,id DESC LIMIT $2`,params);const more=result.rows.length>take,rows=result.rows.slice(0,take),last=rows.at(-1);return {items:rows.map((row)=>({id:String(row.id),event_type:row.event_type,wallet_type:row.wallet_type,amount:row.amount,created_at:iso(row.created_at)})),next_cursor:more?encodeCursor({at:iso(last.created_at),id:String(last.id)}):null};},
     async report(userId, body, key) {
       const type=body.target_type, reason=body.reason, id=String(body.target_id||'');
       if (!['post','invitation','conversation','message','user'].includes(type) || !['harassment','contact','self_harm','hate','spam','sexual','minor','other'].includes(reason) || !/^\d+$/.test(id)) throw validation({ form:['请选择有效的举报对象与原因'] });

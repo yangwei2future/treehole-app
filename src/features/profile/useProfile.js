@@ -8,10 +8,8 @@ export default function useProfile() {
     await coinsApi.refresh({ signal });
     return coinsApi.summary(signal);
   }, []);
-  const ledgerLoader = useCallback((signal) => coinsApi.ledger({ limit: 3 }, signal), []);
   return {
     profile: useFocusQuery(profileLoader),
     coins: useFocusQuery(coinLoader),
-    ledger: useFocusQuery(ledgerLoader, [], { initialData: { items: [], nextCursor: null } }),
   };
 }
