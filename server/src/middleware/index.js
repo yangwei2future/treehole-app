@@ -14,7 +14,7 @@ function cors(origins) {
   return (req, res, next) => {
     const origin = req.get('Origin');
     if (origin && origins.includes(origin)) res.set('Access-Control-Allow-Origin', origin).set('Vary', 'Origin');
-    res.set('Access-Control-Allow-Headers', 'Authorization, Content-Type, Idempotency-Key, If-Match, X-Request-Id');
+    res.set('Access-Control-Allow-Headers', 'Authorization, Content-Type, Idempotency-Key, If-Match, X-Request-Id, X-Admin-Token');
     res.set('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
     if (req.method === 'OPTIONS') return res.sendStatus(204);
     return next();
@@ -27,8 +27,15 @@ function authenticate({ jwtSecret, pool }) {
       const header = req.get('Authorization') || '';
       if (!header.startsWith('Bearer ')) throw new Error('missing');
       const token = jwt.verify(header.slice(7), jwtSecret);
-      const epoch = await pool.query('SELECT epoch FROM runtime_state WHERE singleton = true');
-      if (!epoch.rows[0] || Number(token.epoch) !== Number(epoch.rows[0].epoch)) throw new Error('epoch');
+      const epoch = await pool.query(
+        `SELECT rs.epoch,u.account_status
+           FROM runtime_state rs
+           LEFT JOIN app_users u ON u.id=$1
+          WHERE rs.singleton=true`,
+        [String(token.sub)],
+      );
+      if (!epoch.rows[0]?.account_status || Number(token.epoch) !== Number(epoch.rows[0].epoch)) throw new Error('epoch');
+      if (epoch.rows[0].account_status === 'suspended') return next(new AppError(403, 'ACCOUNT_SUSPENDED', '账号已被社区封禁'));
       req.userId = String(token.sub);
       next();
     } catch {

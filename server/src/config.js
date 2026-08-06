@@ -18,6 +18,8 @@ function readConfig(env = process.env) {
     geoIpTimeoutMs: Number(env.GEOIP_TIMEOUT_MS || 2000),
     avatarStorageDir: env.AVATAR_STORAGE_DIR || require('node:path').join(__dirname, '..', 'storage', 'avatars'),
     messageImageStorageDir: env.MESSAGE_IMAGE_STORAGE_DIR || require('node:path').join(__dirname, '..', 'storage', 'messages'),
+    adminToken: env.ADMIN_TOKEN || null,
+    expoAccessToken: env.EXPO_ACCESS_TOKEN || null,
   };
 }
 

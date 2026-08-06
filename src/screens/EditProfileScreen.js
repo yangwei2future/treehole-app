@@ -68,7 +68,7 @@ export default function EditProfileScreen({ navigation }) {
           <Button title="从相册选择头像" variant="secondary" onPress={pickAvatar} />
           {avatar ? <Button title="移除头像" variant="ghost" onPress={() => setAvatar(null)} /> : null}
         </View>
-        <TextField label="匿名昵称" value={nickname} onChangeText={setNickname} maxLength={20} helperText={`${nickname.length}/20`} />
+        <TextField label="匿名昵称" value={nickname} onChangeText={setNickname} maxLength={20} helperText={`仅支持文字和表情 · ${nickname.length}/20`} />
         <TextField label="简介" value={bio} onChangeText={setBio} multiline maxLength={100} helperText={`${bio.length}/100`} />
         <View>
           <AppText variant="label">城市</AppText>

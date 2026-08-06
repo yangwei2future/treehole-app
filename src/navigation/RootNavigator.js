@@ -14,6 +14,7 @@ import ProfileScreen from '../screens/ProfileScreen';
 import ReportScreen from '../screens/ReportScreen';
 import SafetyCenterScreen from '../screens/SafetyCenterScreen';
 import { ROUTES } from './routes';
+import { UnreadProvider, useUnread } from '../features/messages/UnreadContext';
 
 const Stack = createNativeStackNavigator();
 const Tab = createBottomTabNavigator();
@@ -39,6 +40,7 @@ function TabIcon({ routeName, focused, color }) {
 }
 
 export function MainTabs() {
+  const { totalUnread } = useUnread();
   return (
     <Tab.Navigator
       initialRouteName={ROUTES.Messages}
@@ -66,13 +68,14 @@ export function MainTabs() {
         },
         tabBarIconStyle: { marginTop: 1 },
         tabBarItemStyle: { height: 54 },
+        tabBarBadgeStyle: { backgroundColor:colors.primary, color:colors.white, fontSize:10, fontWeight:'700', minWidth:18 },
         tabBarIcon: (props) => <TabIcon routeName={route.name} {...props} />,
       })}
     >
       <Tab.Screen
         name={ROUTES.Messages}
         component={MessagesScreen}
-        options={{ title: '消息', tabBarAccessibilityLabel: '消息标签页' }}
+        options={{ title: '消息', tabBarAccessibilityLabel: `消息标签页${totalUnread ? `，${totalUnread}条未读` : ''}`, tabBarBadge:totalUnread ? (totalUnread > 99 ? '99+' : totalUnread) : undefined }}
       />
       <Tab.Screen
         name={ROUTES.Discover}
@@ -88,7 +91,7 @@ export function MainTabs() {
   );
 }
 
-export default function RootNavigator() {
+function AppNavigator() {
   return (
     <Stack.Navigator screenOptions={{ contentStyle: { backgroundColor: colors.canvas }, headerShown: false }}>
       <Stack.Screen name={ROUTES.Main} component={MainTabs} />
@@ -101,4 +104,8 @@ export default function RootNavigator() {
       <Stack.Screen name={ROUTES.Report} component={ReportScreen} options={{ presentation: 'modal' }} />
     </Stack.Navigator>
   );
+}
+
+export default function RootNavigator() {
+  return <UnreadProvider><AppNavigator /></UnreadProvider>;
 }

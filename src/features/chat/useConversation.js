@@ -28,6 +28,12 @@ export default function useConversation(conversationId, { fallbackPollMs = 15000
   const timer = useRef(null);
   const focused = useRef(false);
 
+  const markRead = useCallback(async () => {
+    if (!conversationId) return null;
+    try { return await conversationsApi.markRead(conversationId); }
+    catch (_error) { return null; }
+  }, [conversationId]);
+
   const load = useCallback(async ({ older = false, quiet = false } = {}) => {
     if (!conversationId) return;
     controller.current?.abort();
@@ -41,13 +47,14 @@ export default function useConversation(conversationId, { fallbackPollMs = 15000
       setNextCursor(data?.nextCursor ?? null);
       const page = [...itemsOf(data)].reverse();
       setMessages((existing) => mergeMessages(existing, page));
+      if (!older) markRead();
       setError(null);
     } catch (nextError) {
       if (nextError?.name !== 'AbortError') setError(nextError);
     } finally {
       if (!current.signal.aborted) setLoading(false);
     }
-  }, [conversationId, nextCursor]);
+  }, [conversationId, markRead, nextCursor]);
 
   useFocusEffect(useCallback(() => {
     focused.current = true;
@@ -61,6 +68,7 @@ export default function useConversation(conversationId, { fallbackPollMs = 15000
     const receiveMessage = (message) => {
       if (String(message?.conversationId) !== String(conversationId)) return;
       setMessages((current) => mergeMessages(current, [{ ...normalizeDto(message), status: 'sent' }]));
+      markRead();
     };
     activeSocket?.on('connect', joinConversation);
     activeSocket?.on('message:new', receiveMessage);
@@ -82,7 +90,7 @@ export default function useConversation(conversationId, { fallbackPollMs = 15000
       activeSocket?.off('message:new', receiveMessage);
       activeSocket?.emit('conversation:leave', { conversationId });
     };
-  }, [conversationId, fallbackPollMs, load, token]));
+  }, [conversationId, fallbackPollMs, load, markRead, token]));
 
   useEffect(() => () => clearTimeout(timer.current), []);
 

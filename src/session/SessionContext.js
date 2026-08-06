@@ -1,11 +1,13 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { configureHttp, sessionApi } from '../services/api';
+import { AppState } from 'react-native';
+import { configureHttp, pushApi, sessionApi } from '../services/api';
 import { sessionStorage } from './storage';
 import { disconnectRealtime } from '../services/realtime';
 
 const SessionContext = createContext(null);
 const AGREEMENT_CACHE_KEY = 'quiet-hollow.agreement-version';
+const PUSH_TOKEN_KEY = 'quiet-hollow.expo-push-token';
 const USER_SCOPED_PREFIXES = [
   'quiet-hollow.compose.',
   'quiet-hollow.invitation.',
@@ -15,6 +17,7 @@ const USER_SCOPED_PREFIXES = [
 const defaultClient = {
   login: ({ phone, code }) => sessionApi.login(phone, code),
   getSession: (_token, { signal } = {}) => sessionApi.getSession(signal),
+  refreshCity: (_token, { signal } = {}) => sessionApi.refreshCity(signal),
   acceptAgreement: (_token, version, options) => sessionApi.acceptAgreement(version, options),
 };
 
@@ -147,6 +150,34 @@ export function SessionProvider({
     return session;
   }, [client, storage]);
 
+  const refreshCity = useCallback(async (signal) => {
+    const token = stateRef.current.token;
+    if (!token || typeof client.refreshCity !== 'function') return null;
+    try {
+      const result = await client.refreshCity(token, { signal });
+      if (result?.user) setState((current) => ({ ...current, user:result.user }));
+      return result;
+    } catch (error) {
+      if (error?.name === 'AbortError') throw error;
+      return null;
+    }
+  }, [client]);
+
+  useEffect(() => {
+    if (state.status !== 'authenticated') return undefined;
+    const controller = new AbortController();
+    refreshCity(controller.signal);
+    let previousState = AppState.currentState;
+    const subscription = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active' && previousState !== 'active') refreshCity();
+      previousState = nextState;
+    });
+    return () => {
+      controller.abort();
+      subscription.remove();
+    };
+  }, [refreshCity, state.status]);
+
   const acceptAgreement = useCallback(async (version = stateRef.current.requiredAgreementVersion) => {
     const { token } = stateRef.current;
     if (!token || version == null) throw new Error('AGREEMENT_VERSION_UNAVAILABLE');
@@ -168,6 +199,11 @@ export function SessionProvider({
     disconnectRealtime();
     const userId = stateRef.current.user?.id;
     try {
+      const pushToken = await asyncStorage.getItem?.(PUSH_TOKEN_KEY);
+      if (pushToken) {
+        try { await pushApi.unregister(pushToken); } catch (_error) { /* stale tokens are reassigned on the next login */ }
+        await asyncStorage.removeItem?.(PUSH_TOKEN_KEY);
+      }
       await Promise.all([
         storage.removeToken(),
         clearUserScopedCache(asyncStorage, userId),
@@ -205,8 +241,9 @@ export function SessionProvider({
     logout,
     acceptAgreement,
     refreshSession,
+    refreshCity,
     updateUser,
-  }), [acceptAgreement, login, logout, refreshSession, state, updateUser]);
+  }), [acceptAgreement, login, logout, refreshCity, refreshSession, state, updateUser]);
 
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
 }

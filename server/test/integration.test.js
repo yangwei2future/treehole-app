@@ -38,6 +38,18 @@ if (!databaseUrl) {
   });
   test.after(async () => pool.end());
 
+  test('a new account gets a generated nickname and keeps it on later logins', async () => {
+    assert.notEqual(one.user.nickname, '匿名旅人');
+    const signedInAgain = await services.login({ phone:`137${phoneStem}01`, code:'246810', key:key('login-one-again') });
+    assert.equal(signedInAgain.user.nickname, one.user.nickname);
+  });
+
+  test('city refresh can be claimed only once within two hours', async () => {
+    await pool.query(`UPDATE app_users SET city_checked_at=now()-interval '3 hours' WHERE id=$1`, [one.user.id]);
+    assert.equal(await services.claimCityRefresh(one.user.id), true);
+    assert.equal(await services.claimCityRefresh(one.user.id), false);
+  });
+
   test('publish is replay-safe and payload mismatch conflicts', async () => {
     const body = { topic:'emotion', response_preference:'listen', text:'想找个人安静听一听', max_responses:1 };
     const before = await services.coinSummary(one.user.id);
@@ -80,7 +92,12 @@ if (!databaseUrl) {
     assert.equal(messages.items[0].sender_id, seven.user.id);
     assert.equal(messages.items[1].text, '直接开始聊天，不需要再次确认');
     assert.equal(messages.items[1].sender_id, one.user.id);
-    assert.equal((await services.listConversations(one.user.id)).items.some((item) => item.id === started.conversation_id), true);
+    const authorConversation = (await services.listConversations(one.user.id)).items.find((item) => item.id === started.conversation_id);
+    assert.equal(authorConversation.unread_count, 1);
+    assert.equal((await services.unreadSummary(one.user.id)).total_unread >= 1, true);
+    assert.equal((await services.unreadSummary(seven.user.id)).total_unread, 0);
+    await services.markConversationRead(one.user.id, started.conversation_id);
+    assert.equal((await services.listConversations(one.user.id)).items.find((item) => item.id === started.conversation_id).unread_count, 0);
   });
 
   test('an image message is durable and appears as an image in conversation history', async () => {
@@ -187,6 +204,40 @@ if (!databaseUrl) {
     assert.equal(oldState.rows[0].status,'expired');
     const active = await pool.query(`SELECT count(*)::int count FROM invitations WHERE post_id=$1 AND status IN('pending','accepted')`,[target.id]);
     assert.equal(active.rows[0].count,1);
+  });
+
+  test('reporting automatically blocks the target and sends one assistant acknowledgement', async () => {
+    const post = await services.publishPost(six.user.id,{ topic:'other',response_preference:'listen',text:'用于验证举报闭环的内容',max_responses:1 },key('report-target-post'));
+    const reportKey = key('report-with-block');
+    const first = await services.report(one.user.id,{ target_type:'post',target_id:post.id,reason:'spam' },reportKey);
+    const replay = await services.report(one.user.id,{ target_type:'post',target_id:post.id,reason:'spam' },reportKey);
+    assert.equal(first.report_id,replay.report_id);
+    assert.equal(first.auto_blocked,true);
+    assert.equal(first.blocked_user_id,six.user.id);
+    const storedReport = await pool.query('SELECT subject_user_id FROM reports_v2 WHERE id=$1',[first.report_id]);
+    assert.equal(String(storedReport.rows[0].subject_user_id),six.user.id);
+    const subject = await pool.query('SELECT account_status FROM app_users WHERE id=$1',[six.user.id]);
+    assert.equal(subject.rows[0].account_status,'active');
+    const block = await pool.query('SELECT active FROM blocks WHERE blocker_id=$1 AND blocked_id=$2',[one.user.id,six.user.id]);
+    assert.equal(block.rows[0].active,true);
+    const messages = await services.listMessages(one.user.id,first.assistant_conversation_id,{ limit:30 });
+    assert.equal(messages.conversation.nickname,'社区规范助手');
+    assert.equal(messages.conversation.system,true);
+    assert.equal(messages.conversation.read_only,true);
+    assert.equal(messages.items.filter((item)=>item.text.includes(`对「${six.user.nickname}」的举报`)).length,1);
+    await assert.rejects(() => services.sendMessage(one.user.id,first.assistant_conversation_id,{ text:'用户不能回复' },key('reporter-reply-assistant')),/只读|不能再发送/);
+    const assistant = await pool.query(`SELECT id FROM app_users WHERE phone_hash='system:community-guidelines-assistant'`);
+    await assert.rejects(() => services.sendMessage(String(assistant.rows[0].id),first.assistant_conversation_id,{ text:'助手也不能走普通消息接口' },key('assistant-normal-reply')),/只读|不能再发送/);
+
+    const conversationPost = await services.publishPost(six.user.id,{ topic:'other',response_preference:'listen',text:'用于验证会话举报冻结',max_responses:1 },key('report-conversation-post'));
+    await services.openPost(seven.user.id,conversationPost.id,key('report-conversation-open'));
+    const started = await services.startConversation(seven.user.id,conversationPost.id,{ text:'建立待举报会话' },key('report-conversation-start'));
+    await services.report(seven.user.id,{ target_type:'conversation',target_id:started.conversation_id,reason:'harassment' },key('report-conversation'));
+    const frozen = await pool.query('SELECT permanently_read_only FROM conversations_v2 WHERE id=$1',[started.conversation_id]);
+    assert.equal(frozen.rows[0].permanently_read_only,true);
+    assert.equal((await pool.query('SELECT account_status FROM app_users WHERE id=$1',[six.user.id])).rows[0].account_status,'active');
+    await assert.rejects(() => services.sendMessage(six.user.id,started.conversation_id,{ text:'举报后不可发送' },key('reported-user-send')),/只读|已结束|不能再发送/);
+    await assert.rejects(() => services.sendMessage(seven.user.id,started.conversation_id,{ text:'举报人也不可发送' },key('reporter-send')),/只读|已结束|不能再发送/);
   });
 
   test('daily refresh creates only one business event', async () => {

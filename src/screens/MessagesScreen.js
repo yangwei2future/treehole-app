@@ -11,11 +11,14 @@ export function ConversationRow({ conversation, onPress }) {
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={`与${conversation.nickname || '匿名倾听者'}的会话`}
+      accessibilityLabel={`与${conversation.nickname || '匿名倾听者'}的会话${unread ? `，${unread}条未读消息` : ''}`}
       onPress={onPress}
       style={({ pressed }) => [styles.row, pressed && styles.pressed]}
     >
-      <UserAvatar uri={conversation.avatar} size={48} />
+      <View style={styles.avatarWrap}>
+        <UserAvatar uri={conversation.avatar} size={48} />
+        {unread ? <View style={styles.badge}><AppText variant="meta" style={styles.badgeText}>{unread > 99 ? '99+' : unread}</AppText></View> : null}
+      </View>
       <View style={styles.copy}>
         <View style={styles.topline}>
           <AppText variant="label" numberOfLines={1}>{conversation.nickname || '匿名倾听者'}</AppText>
@@ -23,7 +26,6 @@ export function ConversationRow({ conversation, onPress }) {
         </View>
         <View style={styles.previewLine}>
           <AppText color="inkMuted" numberOfLines={1} style={styles.preview}>{conversation.lastMessage || '打开对话，说声你好'}</AppText>
-          {unread ? <View style={styles.badge}><AppText variant="meta" style={styles.badgeText}>{unread > 99 ? '99+' : unread}</AppText></View> : null}
         </View>
       </View>
       <Ionicons name="chevron-forward" size={17} color={colors.inkDisabled} />
@@ -33,7 +35,7 @@ export function ConversationRow({ conversation, onPress }) {
 
 export default function MessagesScreen({ navigation }) {
   const overview = useMessagesOverview();
-  const conversations = listItems(overview.conversations.data).filter((item) => !item.readOnly);
+  const conversations = listItems(overview.conversations.data).filter((item) => !item.readOnly || item.system);
   const loading = overview.conversations.loading;
   const refreshing = overview.conversations.refreshing;
   const itemsEmpty = !conversations.length;
@@ -67,9 +69,10 @@ const styles = StyleSheet.create({
   row: { alignItems: 'center', borderBottomColor: colors.border, borderBottomWidth: StyleSheet.hairlineWidth, flexDirection: 'row', minHeight: 78, paddingHorizontal: 14, paddingVertical: 13 },
   pressed: { backgroundColor: colors.surfaceSoft },
   copy: { flex: 1, marginLeft: 12, minWidth: 0 },
+  avatarWrap: { position:'relative' },
   topline: { alignItems: 'center', flexDirection: 'row', gap: 8, justifyContent: 'space-between' },
   previewLine: { alignItems: 'center', flexDirection: 'row', marginTop: 5 },
   preview: { flex: 1, fontSize: 14, lineHeight: 20, marginTop: 4 },
-  badge: { alignItems: 'center', backgroundColor: colors.primary, borderRadius: 10, justifyContent: 'center', marginLeft: 8, minHeight: 20, minWidth: 20, paddingHorizontal: 5 },
-  badgeText: { color: colors.white, fontSize: 10, fontWeight: '700' },
+  badge: { alignItems:'center', backgroundColor:colors.primary, borderColor:colors.surface, borderRadius:11, borderWidth:2, justifyContent:'center', minHeight:22, minWidth:22, paddingHorizontal:5, position:'absolute', right:-8, top:-7 },
+  badgeText: { color: colors.white, fontSize: 10, fontWeight: '700', lineHeight:14 },
 });

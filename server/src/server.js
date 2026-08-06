@@ -10,7 +10,7 @@ async function startServer(env = process.env) {
   await pool.query('SELECT 1');
   const app = createApp({ pool, config });
   const server = http.createServer(app);
-  const io = attachRealtime({ server, pool, config, services: app.locals.services });
+  const io = attachRealtime({ server, pool, config, services: app.locals.services, pushNotifications:app.locals.pushNotifications });
   app.locals.io = io;
   await new Promise((resolve) => server.listen(config.port, config.host, resolve));
   console.log(JSON.stringify({ code: 'SERVER_STARTED', host: config.host, port: config.port }));

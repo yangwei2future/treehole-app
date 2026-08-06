@@ -26,7 +26,7 @@ class Repositories {
     return result.rows[0];
   }
   async scopedConversation(db, id, userId, lock = false) {
-    const result = await db.query(`SELECT c.*,i.post_id,i.inviter_id,i.post_author_id,p.body AS post_body,other.user_id AS other_user_id,u.nickname,u.avatar_data,u.city FROM conversations_v2 c JOIN invitations i ON i.id=c.invitation_id JOIN posts_v2 p ON p.id=i.post_id JOIN conversation_members cm ON cm.conversation_id=c.id AND cm.user_id=$2 JOIN conversation_members other ON other.conversation_id=c.id AND other.user_id<>$2 JOIN app_users u ON u.id=other.user_id WHERE c.id=$1 ${lock ? 'FOR UPDATE OF c' : ''}`, [id, userId]);
+    const result = await db.query(`SELECT c.*,i.post_id,i.inviter_id,i.post_author_id,p.body AS post_body,other.user_id AS other_user_id,u.nickname,u.avatar_data,u.city,u.phone_hash FROM conversations_v2 c JOIN invitations i ON i.id=c.invitation_id JOIN posts_v2 p ON p.id=i.post_id JOIN conversation_members cm ON cm.conversation_id=c.id AND cm.user_id=$2 JOIN conversation_members other ON other.conversation_id=c.id AND other.user_id<>$2 JOIN app_users u ON u.id=other.user_id WHERE c.id=$1 ${lock ? 'FOR UPDATE OF c' : ''}`, [id, userId]);
     if (!result.rows[0]) throw notFound();
     return result.rows[0];
   }

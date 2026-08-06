@@ -9,6 +9,7 @@ const command = (path, body, prefix, options = {}) => {
 export const sessionApi = {
   bootstrap: (signal) => request('/session', { signal }),
   getSession: (signal) => request('/session', { signal }),
+  refreshCity: (signal) => request('/session/city', { method:'POST', signal }),
   login: (phone, code, options = {}) => command('/auth/login', { phone, code }, 'login', options),
   acceptAgreement: (version, options = {}) => command('/agreements', { version }, 'agreement', options),
 };
@@ -29,9 +30,16 @@ export const invitationsApi = {
 
 export const conversationsApi = {
   list: (params = {}, signal) => request(`/conversations${queryString(params)}`, { signal }),
+  unread: (signal) => request('/conversations/unread', { signal }),
   messages: (conversationId, params = {}, signal) => request(`/conversations/${encodeURIComponent(conversationId)}/messages${queryString(params)}`, { signal }),
+  markRead: (conversationId, signal) => request(`/conversations/${encodeURIComponent(conversationId)}/read`, { method:'PUT', signal }),
   send: (conversationId, text, options = {}) => command(`/conversations/${encodeURIComponent(conversationId)}/messages`, { text }, 'message', options),
   sendImage: (conversationId, image, options = {}) => command(`/conversations/${encodeURIComponent(conversationId)}/images`, { image }, 'message-image', options),
+};
+
+export const pushApi = {
+  register: (input, signal) => request('/push-token', { method:'PUT', body:input, signal }),
+  unregister: (token, signal) => request('/push-token', { method:'DELETE', body:{ token }, signal }),
 };
 
 export const profileApi = {

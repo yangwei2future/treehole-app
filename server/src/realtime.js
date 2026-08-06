@@ -14,21 +14,22 @@ async function authenticateSocket(socket, { pool, config }) {
   if (typeof tokenValue !== 'string' || !tokenValue) throw new Error('UNAUTHENTICATED');
   const token = jwt.verify(tokenValue, config.jwtSecret);
   const result = await pool.query(
-    `SELECT rs.epoch, rs.required_agreement_version,
+    `SELECT rs.epoch, rs.required_agreement_version,u.account_status,
             EXISTS (
               SELECT 1 FROM agreements a
               WHERE a.user_id=$1 AND a.agreement_version=rs.required_agreement_version
             ) accepted
        FROM runtime_state rs
+       LEFT JOIN app_users u ON u.id=$1
       WHERE rs.singleton=true`,
     [String(token.sub)],
   );
   const state = result.rows[0];
-  if (!state || Number(token.epoch) !== Number(state.epoch) || !state.accepted) throw new Error('UNAUTHENTICATED');
+  if (!state?.account_status || state.account_status === 'suspended' || Number(token.epoch) !== Number(state.epoch) || !state.accepted) throw new Error('UNAUTHENTICATED');
   return String(token.sub);
 }
 
-function attachRealtime({ server, pool, config, services }) {
+function attachRealtime({ server, pool, config, services, pushNotifications }) {
   const io = new Server(server, {
     path: '/socket.io',
     cors: { origin: config.allowedOrigins, credentials: false },
@@ -91,6 +92,16 @@ function attachRealtime({ server, pool, config, services }) {
         acknowledge({ ok: true, message: payload });
         const roomSize = io.sockets.adapter.rooms.get(`conversation:${id}`)?.size || 0;
         socket.to(`conversation:${id}`).emit('message:new', payload);
+        const recipients = await services.unreadRecipients(id, socket.data.userId);
+        for (const recipient of recipients) {
+          io.to(`user:${recipient.user_id}`).emit('unread:changed', {
+            conversationId:id,
+            conversationUnread:Number(recipient.conversation_unread),
+            totalUnread:Number(recipient.total_unread),
+          });
+        }
+        Promise.resolve(pushNotifications?.notifyConversationMessage(id, socket.data.userId, message))
+          .catch((error) => console.error(JSON.stringify({ code:'PUSH_SEND_FAILED', conversation_id:id, message:error.message })));
         console.log(JSON.stringify({ code: 'SOCKET_MESSAGE_SENT', socket_id: socket.id, user_id: socket.data.userId, conversation_id: id, message_id: payload.id, room_size: roomSize, duration_ms: Date.now() - now }));
       } catch (error) {
         acknowledge({ ok: false, error: publicSocketError(error) });
