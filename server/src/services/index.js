@@ -1,15 +1,19 @@
 const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const { AppError, conflict, validation } = require('../errors');
-const { canonicalHash, encodeCursor, decodeCursor, guardedText, normalizeText, redactReportSnapshot } = require('../utils/contracts');
+const { canonicalHash, encodeCursor, decodeCursor, guardedText, nicknameText, normalizeText, redactReportSnapshot } = require('../utils/contracts');
+const { generateNickname } = require('../utils/nickname');
 const { phoneHash } = require('../db/demo');
 
 const iso = (value) => new Date(value).toISOString();
 const userDto = (row) => ({ id:String(row.id), nickname:row.nickname, bio:row.bio, city:row.city, gender:row.gender, avatar:row.avatar_data||null, tier:row.tier, version:row.profile_version });
-const postDto = (row, userId) => ({ id:String(row.id), topic:row.topic, response_preference:row.response_preference, text:row.body, author_avatar:row.author_avatar||null, max_responses:row.max_responses, occupied:Number(row.occupied || 0), remaining:Math.max(0,row.max_responses-Number(row.occupied||0)), is_author:String(row.author_id)===String(userId), created_at:iso(row.created_at) });
+const postDto = (row, userId) => ({ id:String(row.id), topic:row.topic, response_preference:row.response_preference, text:row.body, author_nickname:row.author_nickname||'匿名旅人', author_avatar:row.author_avatar||null, author_city:row.author_city||null, max_responses:row.max_responses, occupied:Number(row.occupied || 0), remaining:Math.max(0,row.max_responses-Number(row.occupied||0)), is_author:String(row.author_id)===String(userId), created_at:iso(row.created_at) });
 const blindPostDto = (row, userId) => { const post=postDto(row,userId); return { id:post.id, max_responses:post.max_responses, occupied:post.occupied, remaining:post.remaining, is_author:post.is_author, created_at:post.created_at }; };
 const invitationDto = (row, userId) => ({ id:String(row.id), post_id:String(row.post_id), first_message:row.first_message, post_summary:(row.post_body||'').slice(0,80), status:row.status, role:String(row.inviter_id)===String(userId)?'inviter':'author', expires_at:iso(row.expires_at), created_at:iso(row.created_at), conversation_id:row.conversation_id?String(row.conversation_id):null });
-const conversationDto = (row) => ({ id:String(row.id), invitation_id:String(row.invitation_id), post_id:String(row.post_id), nickname:row.nickname||'匿名旅人', avatar:row.avatar_data||null, gender:row.gender||null, post_summary:(row.post_body||'').slice(0,80), read_only:row.permanently_read_only, last_message:row.last_message||'', last_message_at:iso(row.last_message_at) });
+const conversationDto = (row) => ({ id:String(row.id), invitation_id:String(row.invitation_id), post_id:String(row.post_id), nickname:row.nickname||'匿名旅人', avatar:row.avatar_data||null, city:row.city||null, system:row.phone_hash==='system:community-guidelines-assistant', post_summary:(row.post_body||'').slice(0,80), read_only:row.permanently_read_only, last_message:row.last_message_type==='image'?'[图片]':(row.last_message||''), last_message_at:iso(row.last_message_at), unread_count:Number(row.unread_count||0) });
+const messageDto = (row) => ({ id:String(row.id), sender_id:String(row.sender_id), type:row.message_type||'text', text:row.message_type==='image'?'':row.body, media_url:row.media_url||null, created_at:iso(row.created_at) });
+const COMMUNITY_ASSISTANT_HASH = 'system:community-guidelines-assistant';
+const reportAcknowledgement = (nickname) => `我们已经收到你对「${nickname}」的举报，并已自动为你屏蔽该账号。如果举报内容核实属实，社区会按照规范进行处理。感谢你帮助维护社区安全。`;
 
 function restoreIdempotentError(result) {
   const stored = result?.__idempotent_error;
@@ -43,7 +47,7 @@ async function idempotent(db, actorId, operation, key, body, command, responseSt
   return response;
 }
 
-function createServices({ pool, unitOfWork, repos, config, clock = Date, avatarStore = null }) {
+function createServices({ pool, unitOfWork, repos, config, clock = Date, avatarStore = null, messageImageStore = null }) {
   async function lockUsers(db, ids) {
     const ordered = [...new Set(ids.map(Number))].sort((a, b) => a - b);
     for (const id of ordered) await repos.userById(db, id, true);
@@ -72,13 +76,46 @@ function createServices({ pool, unitOfWork, repos, config, clock = Date, avatarS
     return post;
   }
 
+  async function sendReportAcknowledgement(db, userId, targetNickname) {
+    const assistant = (await db.query('SELECT id FROM app_users WHERE phone_hash=$1', [COMMUNITY_ASSISTANT_HASH])).rows[0];
+    if (!assistant) throw new AppError(503, 'COMMUNITY_ASSISTANT_UNAVAILABLE', '社区规范助手暂时不可用');
+    let conversation = (await db.query(
+      `SELECT c.id
+         FROM conversations_v2 c
+         JOIN conversation_members reporter ON reporter.conversation_id=c.id AND reporter.user_id=$1
+         JOIN conversation_members helper ON helper.conversation_id=c.id AND helper.user_id=$2
+        ORDER BY c.id
+        LIMIT 1`,
+      [userId,assistant.id],
+    )).rows[0];
+    if (!conversation) {
+      const post = (await db.query(`SELECT id FROM posts_v2 WHERE author_id=$1 AND body='社区规范通知' ORDER BY id LIMIT 1`, [assistant.id])).rows[0];
+      if (!post) throw new AppError(503, 'COMMUNITY_ASSISTANT_UNAVAILABLE', '社区规范助手暂时不可用');
+      const invitation = (await db.query(
+        `INSERT INTO invitations(post_id,inviter_id,post_author_id,first_message,status,expires_at)
+         VALUES($1,$2,$3,'举报回执','accepted',now()) RETURNING id`,
+        [post.id,userId,assistant.id],
+      )).rows[0];
+      conversation = (await db.query('INSERT INTO conversations_v2(invitation_id,permanently_read_only) VALUES($1,true) RETURNING id', [invitation.id])).rows[0];
+      await db.query('INSERT INTO conversation_members(conversation_id,user_id) VALUES($1,$2),($1,$3)', [conversation.id,userId,assistant.id]);
+    }
+    const message = (await db.query(
+      `INSERT INTO messages_v2(conversation_id,sender_id,body)
+       VALUES($1,$2,$3) RETURNING id,sender_id,body,message_type,media_url,created_at`,
+      [conversation.id,assistant.id,reportAcknowledgement(targetNickname)],
+    )).rows[0];
+    await db.query('UPDATE conversations_v2 SET last_message_at=$2 WHERE id=$1', [conversation.id,message.created_at]);
+    return { conversation_id:String(conversation.id), message:messageDto(message) };
+  }
+
   return {
     async login({ phone, code, city, key }) {
       if (!config.demoMode) throw new AppError(403, 'DEMO_LOGIN_DISABLED', '演示登录未开启');
       if (!/^1\d{10}$/.test(String(phone || '')) || String(code || '') !== config.demoCode) throw validation({ phone:['请输入 11 位演示手机号'], code:['验证码不正确'] });
       const outcome = await unitOfWork.withTransaction(async (db) => {
         const hash = phoneHash(phone);
-        let result = await db.query(`INSERT INTO app_users(phone_hash,city) VALUES($1,$2) ON CONFLICT(phone_hash) DO UPDATE SET city=COALESCE(excluded.city,app_users.city),updated_at=now() RETURNING id,nickname,bio,city,gender,avatar_data,tier,profile_version`, [hash,city||null]);
+        const nickname = generateNickname();
+        let result = await db.query(`INSERT INTO app_users(phone_hash,city,nickname,city_checked_at) VALUES($1,$2,$3,now()) ON CONFLICT(phone_hash) DO UPDATE SET city=COALESCE(excluded.city,app_users.city),city_checked_at=now(),updated_at=now() RETURNING id,nickname,bio,city,gender,avatar_data,tier,profile_version`, [hash,city||null,nickname]);
         const user = result.rows[0];
         await db.query(`INSERT INTO coin_ledger_v2(user_id,event_type,event_key,amount,wallet_type) VALUES($1,'signup','receive:initial',15,'receive'),($1,'signup','publish:initial',15,'publish') ON CONFLICT DO NOTHING`, [user.id]);
         const epoch = (await db.query('SELECT epoch,required_agreement_version FROM runtime_state WHERE singleton=true')).rows[0];
@@ -208,8 +245,9 @@ function createServices({ pool, unitOfWork, repos, config, clock = Date, avatarS
         }
         const conversation=(await db.query('INSERT INTO conversations_v2(invitation_id) VALUES($1) RETURNING *',[invitation.id])).rows[0];
         await db.query('INSERT INTO conversation_members(conversation_id,user_id) VALUES($1,$2),($1,$3)',[conversation.id,userId,post.author_id]);
-        await db.query(`INSERT INTO messages_v2(conversation_id,sender_id,body,created_at) VALUES($1,$2,$3,$4)`,[conversation.id,post.author_id,post.body,post.created_at]);
+        const originMessage=(await db.query(`INSERT INTO messages_v2(conversation_id,sender_id,body,created_at) VALUES($1,$2,$3,$4) RETURNING id`,[conversation.id,post.author_id,post.body,post.created_at])).rows[0];
         const message=(await db.query(`INSERT INTO messages_v2(conversation_id,sender_id,body) VALUES($1,$2,$3) RETURNING id,sender_id,body,created_at`,[conversation.id,userId,firstMessage])).rows[0];
+        await db.query(`INSERT INTO conversation_reads(conversation_id,user_id,last_read_message_id) VALUES($1,$2,$3),($1,$4,$5)`,[conversation.id,userId,message.id,post.author_id,originMessage.id]);
         return {
           conversation_id:String(conversation.id),
           message:{id:String(message.id),sender_id:String(message.sender_id),text:message.body,created_at:iso(message.created_at)},
@@ -245,8 +283,11 @@ function createServices({ pool, unitOfWork, repos, config, clock = Date, avatarS
       return restoreIdempotentError(result);
     },
     async expireDue(limit=50){const due=await pool.query(`SELECT id,post_id,inviter_id,post_author_id FROM invitations WHERE status='pending' AND expires_at<=$1 ORDER BY expires_at LIMIT $2`,[new Date(clock.now()),Math.min(Number(limit)||50,100)]);let count=0;for(const row of due.rows)count+=await unitOfWork.withTransaction(async(db)=>{await lockUsers(db,[row.inviter_id,row.post_author_id]);await db.query('SELECT id FROM posts_v2 WHERE id=$1 FOR UPDATE',[row.post_id]);const locked=await db.query(`SELECT id,inviter_id FROM invitations WHERE id=$1 AND status='pending' AND expires_at<=$2 FOR UPDATE`,[row.id,new Date(clock.now())]);if(!locked.rows[0])return 0;await db.query(`UPDATE invitations SET status='expired',updated_at=now() WHERE id=$1`,[row.id]);return 1;});return {expired:count};},
-    async listConversations(userId){const result=await pool.query(`SELECT c.*,i.post_id,p.body post_body,other.user_id other_user_id,u.nickname,u.avatar_data,u.gender,(SELECT body FROM messages_v2 m WHERE m.conversation_id=c.id AND m.content_state='active' ORDER BY m.created_at DESC,m.id DESC LIMIT 1) last_message FROM conversations_v2 c JOIN invitations i ON i.id=c.invitation_id JOIN posts_v2 p ON p.id=i.post_id JOIN conversation_members cm ON cm.conversation_id=c.id AND cm.user_id=$1 JOIN conversation_members other ON other.conversation_id=c.id AND other.user_id<>$1 JOIN app_users u ON u.id=other.user_id ORDER BY c.last_message_at DESC,c.id DESC`,[userId]);return {items:result.rows.map(conversationDto),next_cursor:null};},
-    async listMessages(userId,conversationId,{cursor,limit=30}){const conv=await repos.scopedConversation(pool,conversationId,userId);const take=Math.min(Math.max(Number(limit)||30,1),50),decoded=decodeCursor(cursor),params=[conversationId,take+1];let cursorSql='';if(decoded){params.push(decoded.at,decoded.id);cursorSql=`AND (m.created_at,m.id)<($3,$4)`;}const result=await pool.query(`SELECT m.id,m.sender_id,m.body,m.created_at FROM messages_v2 m WHERE m.conversation_id=$1 AND m.content_state='active' ${cursorSql} ORDER BY m.created_at DESC,m.id DESC LIMIT $2`,params);const more=result.rows.length>take,rows=result.rows.slice(0,take),last=rows.at(-1);return {conversation:conversationDto(conv),items:rows.map((row)=>({id:String(row.id),sender_id:String(row.sender_id),text:row.body,created_at:iso(row.created_at)})),next_cursor:more?encodeCursor({at:iso(last.created_at),id:String(last.id)}):null};},
+    async listConversations(userId){const result=await pool.query(`SELECT c.*,i.post_id,p.body post_body,other.user_id other_user_id,u.nickname,u.avatar_data,u.city,u.phone_hash,(SELECT body FROM messages_v2 m WHERE m.conversation_id=c.id AND m.content_state='active' ORDER BY m.created_at DESC,m.id DESC LIMIT 1) last_message,(SELECT message_type FROM messages_v2 m WHERE m.conversation_id=c.id AND m.content_state='active' ORDER BY m.created_at DESC,m.id DESC LIMIT 1) last_message_type,(SELECT count(*)::int FROM messages_v2 m LEFT JOIN conversation_reads cr ON cr.conversation_id=c.id AND cr.user_id=$1 WHERE m.conversation_id=c.id AND m.sender_id<>$1 AND m.content_state='active' AND m.id>COALESCE(cr.last_read_message_id,0)) unread_count FROM conversations_v2 c JOIN invitations i ON i.id=c.invitation_id JOIN posts_v2 p ON p.id=i.post_id JOIN conversation_members cm ON cm.conversation_id=c.id AND cm.user_id=$1 JOIN conversation_members other ON other.conversation_id=c.id AND other.user_id<>$1 JOIN app_users u ON u.id=other.user_id ORDER BY c.last_message_at DESC,c.id DESC`,[userId]);return {items:result.rows.map(conversationDto),next_cursor:null};},
+    async unreadSummary(userId){const result=await pool.query(`SELECT count(*)::int total_unread FROM conversation_members cm JOIN messages_v2 m ON m.conversation_id=cm.conversation_id AND m.sender_id<>cm.user_id AND m.content_state='active' LEFT JOIN conversation_reads cr ON cr.conversation_id=cm.conversation_id AND cr.user_id=cm.user_id WHERE cm.user_id=$1 AND m.id>COALESCE(cr.last_read_message_id,0)`,[userId]);return result.rows[0];},
+    async unreadRecipients(conversationId,senderId){const result=await pool.query(`SELECT cm.user_id,(SELECT count(*)::int FROM messages_v2 m LEFT JOIN conversation_reads cr ON cr.conversation_id=cm.conversation_id AND cr.user_id=cm.user_id WHERE m.conversation_id=cm.conversation_id AND m.sender_id<>cm.user_id AND m.content_state='active' AND m.id>COALESCE(cr.last_read_message_id,0)) conversation_unread,(SELECT count(*)::int FROM conversation_members mine JOIN messages_v2 m ON m.conversation_id=mine.conversation_id AND m.sender_id<>mine.user_id AND m.content_state='active' LEFT JOIN conversation_reads cr ON cr.conversation_id=mine.conversation_id AND cr.user_id=mine.user_id WHERE mine.user_id=cm.user_id AND m.id>COALESCE(cr.last_read_message_id,0)) total_unread FROM conversation_members cm WHERE cm.conversation_id=$1 AND cm.user_id<>$2`,[conversationId,senderId]);return result.rows;},
+    async markConversationRead(userId,conversationId){await repos.scopedConversation(pool,conversationId,userId);await pool.query(`INSERT INTO conversation_reads(conversation_id,user_id,last_read_message_id,read_at) SELECT $1,$2,MAX(id),now() FROM messages_v2 WHERE conversation_id=$1 ON CONFLICT(conversation_id,user_id) DO UPDATE SET last_read_message_id=GREATEST(COALESCE(conversation_reads.last_read_message_id,0),COALESCE(excluded.last_read_message_id,0)),read_at=now()`,[conversationId,userId]);return this.unreadSummary(userId);},
+    async listMessages(userId,conversationId,{cursor,limit=30}){const conv=await repos.scopedConversation(pool,conversationId,userId);const take=Math.min(Math.max(Number(limit)||30,1),50),decoded=decodeCursor(cursor),params=[conversationId,take+1];let cursorSql='';if(decoded){params.push(decoded.at,decoded.id);cursorSql=`AND (m.created_at,m.id)<($3,$4)`;}const result=await pool.query(`SELECT m.id,m.sender_id,m.body,m.message_type,m.media_url,m.created_at FROM messages_v2 m WHERE m.conversation_id=$1 AND m.content_state='active' ${cursorSql} ORDER BY m.created_at DESC,m.id DESC LIMIT $2`,params);const more=result.rows.length>take,rows=result.rows.slice(0,take),last=rows.at(-1);return {conversation:conversationDto(conv),items:rows.map(messageDto),next_cursor:more?encodeCursor({at:iso(last.created_at),id:String(last.id)}):null};},
     async sendMessage(userId, conversationId, body, key) {
       const text = guardedText(body.text, 'text', 1, 500);
       const outcome = await unitOfWork.withTransaction((db) => idempotent(db, userId, 'message.send.v1', key, { conversation_id:String(conversationId), text }, async () => {
@@ -255,9 +296,29 @@ function createServices({ pool, unitOfWork, repos, config, clock = Date, avatarS
         const result = await db.query(`INSERT INTO messages_v2(conversation_id,sender_id,body) VALUES($1,$2,$3) RETURNING id,sender_id,body,created_at`, [conversationId, userId, text]);
         await db.query('UPDATE conversations_v2 SET last_message_at=now() WHERE id=$1', [conversationId]);
         const row = result.rows[0];
-        return { id:String(row.id), sender_id:String(row.sender_id), text:row.body, created_at:iso(row.created_at) };
+        return messageDto({ ...row, message_type:'text', media_url:null });
       },201));
       return restoreIdempotentError(outcome);
+    },
+    async sendImage(userId, conversationId, body, key) {
+      if (!messageImageStore) throw new AppError(503, 'IMAGE_STORAGE_UNAVAILABLE', '图片服务暂时不可用');
+      const image = String(body.image || '');
+      let savedPath = null;
+      try {
+        const outcome = await unitOfWork.withTransaction((db) => idempotent(db, userId, 'message.image.v1', key, { conversation_id:String(conversationId), image_hash:canonicalHash(image) }, async () => {
+          const conv = await repos.scopedConversation(db, conversationId, userId, true);
+          if (conv.permanently_read_only) throw conflict('CONVERSATION_READ_ONLY', '这段对话已结束，不能再发送消息');
+          try { savedPath = await messageImageStore.save(image); }
+          catch (_error) { throw validation({ image:['请选择 JPG、PNG 或 WebP 图片，大小不能超过 3MB'] }, '图片无法发送'); }
+          const result = await db.query(`INSERT INTO messages_v2(conversation_id,sender_id,body,message_type,media_url) VALUES($1,$2,'[图片]','image',$3) RETURNING id,sender_id,body,message_type,media_url,created_at`, [conversationId, userId, savedPath]);
+          await db.query('UPDATE conversations_v2 SET last_message_at=now() WHERE id=$1', [conversationId]);
+          return messageDto(result.rows[0]);
+        },201));
+        return restoreIdempotentError(outcome);
+      } catch (error) {
+        if (savedPath) await messageImageStore.remove(savedPath).catch(() => {});
+        throw error;
+      }
     },
     async setBlock(userId, blockedId, active, key) {
       if (String(userId) === String(blockedId)) throw validation({ blocked_user_id:['不能屏蔽自己'] });
@@ -284,9 +345,10 @@ function createServices({ pool, unitOfWork, repos, config, clock = Date, avatarS
       return { items:result.rows.map((row) => ({ user_id:String(row.id), nickname:row.nickname, created_at:iso(row.created_at) })), next_cursor:null };
     },
     async profile(userId){const user=await repos.userById(pool,userId);return userDto(user);},
+    async claimCityRefresh(userId){const result=await pool.query(`UPDATE app_users SET city_checked_at=now() WHERE id=$1 AND (city_checked_at IS NULL OR city_checked_at<=now()-interval '2 hours') RETURNING id`,[userId]);return Boolean(result.rows[0]);},
     async syncProfileCity(userId,city){if(!city)return;await pool.query(`UPDATE app_users SET city=$1,updated_at=now() WHERE id=$2 AND city IS DISTINCT FROM $1`,[city,userId]);},
-    async updateAvatar(userId,avatar){if(!avatarStore)throw new AppError(503,'AVATAR_STORAGE_UNAVAILABLE','头像存储暂时不可用');const current=await repos.userById(pool,userId);let stored=null;try{if(avatar)stored=await avatarStore.save(avatar);}catch(error){if(error.message?.startsWith('INVALID_AVATAR'))throw validation({avatar:['头像仅支持 JPG、PNG 或 WebP，且不能超过 2MB']});throw error;}const result=await pool.query(`UPDATE app_users SET avatar_data=$1,updated_at=now() WHERE id=$2 RETURNING id,nickname,bio,city,gender,avatar_data,tier,profile_version`,[stored,userId]);if(current.avatar_data&&current.avatar_data!==stored)await avatarStore.remove(current.avatar_data);return userDto(result.rows[0]);},
-    async updateProfile(userId,body,version){if(!/^\d+$/.test(String(version||'')))throw validation({version:['需要有效的 If-Match 版本']});const nickname=guardedText(body.nickname,'nickname',1,20),bio=normalizeText(body.bio||'');if(bio.length>100)throw validation({bio:['简介最多 100 个字符']});const gender=body.gender||null;if(gender&&!['female','male','other'].includes(gender))throw validation({gender:['请选择有效选项']});const result=await pool.query(`UPDATE app_users SET nickname=$1,bio=$2,gender=$3,profile_version=profile_version+1,updated_at=now() WHERE id=$4 AND profile_version=$5 RETURNING id,nickname,bio,city,gender,avatar_data,tier,profile_version`,[nickname,bio,gender,userId,Number(version)]);if(!result.rows[0])throw conflict('PROFILE_VERSION_CONFLICT','资料已在其他位置更新');return userDto(result.rows[0]);},
+    async updateAvatar(userId,avatar){if(!avatarStore)throw new AppError(503,'AVATAR_STORAGE_UNAVAILABLE','头像存储暂时不可用');const current=await repos.userById(pool,userId);let stored=null;try{if(avatar)stored=await avatarStore.save(avatar);}catch(error){if(error.message?.startsWith('INVALID_AVATAR'))throw validation({avatar:['头像仅支持 JPG、PNG 或 WebP，且不能超过 450KB']});throw error;}const result=await pool.query(`UPDATE app_users SET avatar_data=$1,updated_at=now() WHERE id=$2 RETURNING id,nickname,bio,city,gender,avatar_data,tier,profile_version`,[stored,userId]);if(current.avatar_data&&current.avatar_data!==stored)await avatarStore.remove(current.avatar_data);return userDto(result.rows[0]);},
+    async updateProfile(userId,body,version){if(!/^\d+$/.test(String(version||'')))throw validation({version:['需要有效的 If-Match 版本']});const nickname=nicknameText(body.nickname),bio=normalizeText(body.bio||'');if(bio.length>100)throw validation({bio:['简介最多 100 个字符']});const gender=body.gender||null;if(gender&&!['female','male','other'].includes(gender))throw validation({gender:['请选择有效选项']});const result=await pool.query(`UPDATE app_users SET nickname=$1,bio=$2,gender=$3,profile_version=profile_version+1,updated_at=now() WHERE id=$4 AND profile_version=$5 RETURNING id,nickname,bio,city,gender,avatar_data,tier,profile_version`,[nickname,bio,gender,userId,Number(version)]);if(!result.rows[0])throw conflict('PROFILE_VERSION_CONFLICT','资料已在其他位置更新');return userDto(result.rows[0]);},
     async coinSummary(userId){const receive=await repos.balance(pool,userId,'receive'),publish=await repos.balance(pool,userId,'publish');return {balance:receive,receive_balance:receive,publish_balance:publish};},
     async refreshCoins(userId, key) {
       const outcome = await unitOfWork.withTransaction((db) => idempotent(db, userId, 'coin.refresh.v1', key, {}, async () => {
@@ -306,25 +368,31 @@ function createServices({ pool, unitOfWork, repos, config, clock = Date, avatarS
       const detail = normalizeText(body.detail||'');
       if (detail.length > 200) throw validation({ detail:['补充说明最多 200 个字符'] });
       const outcome = await unitOfWork.withTransaction((db) => idempotent(db,userId,'report.create.v1',key,{target_type:type,target_id:id,reason,detail},async () => {
-        let snapshot;
-        if (type === 'post') snapshot = (await repos.scopedPost(db,id,userId)).body;
-        else if (type === 'invitation') snapshot = (await repos.scopedInvitation(db,id,userId)).first_message;
+        let snapshot, targetUserId;
+        if (type === 'post') { const target=await repos.scopedPost(db,id,userId); snapshot=target.body; targetUserId=target.author_id; }
+        else if (type === 'invitation') { const target=await repos.scopedInvitation(db,id,userId); snapshot=target.first_message; targetUserId=String(target.inviter_id)===String(userId)?target.post_author_id:target.inviter_id; }
         else if (type === 'conversation') {
-          await repos.scopedConversation(db,id,userId);
+          const target=await repos.scopedConversation(db,id,userId);
+          targetUserId=target.other_user_id;
           const recent = await db.query(`SELECT body FROM messages_v2 WHERE conversation_id=$1 AND content_state='active' ORDER BY created_at DESC,id DESC LIMIT 3`,[id]);
           snapshot = recent.rows.map((row)=>row.body).reverse().join('\n');
         }
         else if (type === 'message') {
-          const result = await db.query(`SELECT m.body FROM messages_v2 m JOIN conversation_members cm ON cm.conversation_id=m.conversation_id AND cm.user_id=$2 WHERE m.id=$1`, [id,userId]);
+          const result = await db.query(`SELECT m.body,m.sender_id FROM messages_v2 m JOIN conversation_members cm ON cm.conversation_id=m.conversation_id AND cm.user_id=$2 WHERE m.id=$1`, [id,userId]);
           if (!result.rows[0]) throw new AppError(404,'NOT_FOUND','内容不存在或你无权查看');
           snapshot = result.rows[0].body;
-        } else { await repos.userById(db,id); snapshot='user profile'; }
-        const result = await db.query(`INSERT INTO reports_v2(reporter_id,target_type,target_id,reason,detail,redacted_snapshot) VALUES($1,$2,$3,$4,$5,$6) RETURNING id,created_at`, [userId,type,id,reason,detail,redactReportSnapshot(snapshot)]);
-        return { report_id:String(result.rows[0].id), status:'received', created_at:iso(result.rows[0].created_at) };
+          targetUserId = result.rows[0].sender_id;
+        } else { await repos.userById(db,id); snapshot='user profile'; targetUserId=id; }
+        if (String(targetUserId) === String(userId)) throw validation({ form:['不能举报自己'] });
+        const targetUser = await repos.userById(db,targetUserId);
+        const result = await db.query(`INSERT INTO reports_v2(reporter_id,target_type,target_id,reason,detail,redacted_snapshot,subject_user_id) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id,created_at`, [userId,type,id,reason,detail,redactReportSnapshot(snapshot),targetUserId]);
+        const block = await applyBlock(db,userId,targetUserId,true);
+        const acknowledgement = await sendReportAcknowledgement(db,userId,targetUser.nickname);
+        return { report_id:String(result.rows[0].id), status:'received', created_at:iso(result.rows[0].created_at), auto_blocked:true, blocked_user_id:block.blocked_user_id, assistant_conversation_id:acknowledgement.conversation_id, assistant_message:acknowledgement.message };
       },201));
       return restoreIdempotentError(outcome);
     },
   };
 }
 
-module.exports = { createServices, idempotent, userDto, postDto, invitationDto, conversationDto };
+module.exports = { createServices, idempotent, userDto, postDto, invitationDto, conversationDto, messageDto };

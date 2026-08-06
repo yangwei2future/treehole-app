@@ -36,11 +36,11 @@ export default function ReportScreen({ route, navigation }) {
   };
 
   if (!targetType || !targetId) return <Screen><StatePanel state="unavailable" title="无法提交举报" message="缺少必要的目标信息。" actionLabel="关闭" onAction={navigation.goBack} /></Screen>;
-  if (step === 'received') return <Screen scroll><AppHeader title="举报已收到" /><Notice tone="success">受理编号：{receipt}</Notice><AppText>我们只承诺已收到，不承诺实时人工处置。举报与屏蔽彼此独立，你仍可在原页面选择屏蔽。</AppText><Button title="完成" onPress={navigation.goBack} /></Screen>;
+  if (step === 'received') return <Screen scroll><AppHeader title="举报已收到" /><Notice tone="success">受理编号：{receipt}</Notice><AppText>已自动为你屏蔽对方，之后不会再向你展示对方的新内容。</AppText><AppText>社区规范助手会在消息列表发送受理回执；如果举报内容核实属实，社区会按照规范进行处理。</AppText><Button title="完成" onPress={navigation.goBack} /></Screen>;
 
   return (
     <Screen scroll keyboardAvoiding role="dialog" accessibilityLabel="举报" accessibilityViewIsModal>
-      <AppHeader title="举报" subtitle="举报与屏蔽彼此独立，不会替你自动屏蔽" />
+      <AppHeader title="举报" subtitle="提交举报后会自动屏蔽对方" />
       {error ? <Notice tone="danger" accessibilityLiveRegion="assertive">{error}</Notice> : null}
       {step === 'reason' ? <>
         <AppText variant="heading">发生了什么？</AppText>
@@ -49,7 +49,7 @@ export default function ReportScreen({ route, navigation }) {
       </> : null}
       {step === 'detail' ? <>
         <TextField label="补充说明（可选）" value={detail} onChangeText={setDetail} multiline maxLength={200} helperText={`${detail.length}/200`} />
-        <Notice tone="neutral">服务端只会附带目标 ID、类型、原因、时间和经脱敏且限长的必要快照，不会上传整段私聊。</Notice>
+        <Notice tone="neutral">提交后将自动屏蔽对方。服务端只会附带目标 ID、类型、原因、时间和经脱敏且限长的必要快照，不会上传整段私聊。</Notice>
         <Row horizontal><Button title="上一步" variant="secondary" onPress={() => setStep('reason')} /><Button title="检查并提交" onPress={() => setStep('review')} /></Row>
       </> : null}
       {step === 'review' ? <>

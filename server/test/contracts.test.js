@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createRateLimiter } = require('../src/middleware');
-const { guardedText, canonicalHash, encodeCursor, decodeCursor, redactReportSnapshot } = require('../src/utils/contracts');
+const { guardedText, nicknameText, canonicalHash, encodeCursor, decodeCursor, redactReportSnapshot } = require('../src/utils/contracts');
 const { AppError } = require('../src/errors');
 const { readConfig } = require('../src/config');
 const { assertDemo } = require('../src/db/demo');
@@ -9,6 +9,9 @@ const { assertDemo } = require('../src/db/demo');
 test('content guard normalizes safe content and rejects contact information', () => {
   assert.equal(guardedText('  你好\n 世界  ', 'text', 1, 20), '你好 世界');
   assert.throws(() => guardedText('加微信 abcdef', 'text', 1, 30), (error) => error instanceof AppError && error.status === 422);
+  assert.equal(nicknameText('  星河小鹿🌙  '), '星河小鹿🌙');
+  assert.throws(() => nicknameText('两行\n昵称'), (error) => error instanceof AppError && error.status === 422);
+  assert.throws(() => nicknameText('data:image/png;base64,abc'), (error) => error instanceof AppError && error.status === 422);
 });
 
 test('canonical hashes ignore object key order and cursors round trip', () => {

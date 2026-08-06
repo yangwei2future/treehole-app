@@ -13,6 +13,8 @@ export default function ChatComposer({
   disabled = false,
   pending = false,
   error,
+  onPickImage,
+  imagePending = false,
 }) {
   const unavailable = disabled || pending || !value.trim();
   const [keyboardVisible, setKeyboardVisible] = useState(false);
@@ -26,6 +28,16 @@ export default function ChatComposer({
   return (
     <View style={styles.wrapper}>
       <View style={styles.bar}>
+        {onPickImage ? <Pressable
+          accessibilityLabel="发送图片"
+          accessibilityRole="button"
+          accessibilityState={{ busy:imagePending, disabled:disabled || imagePending }}
+          disabled={disabled || imagePending}
+          onPress={onPickImage}
+          style={({ pressed }) => [styles.mediaButton, pressed && styles.keyboardButtonPressed]}
+        >
+          {imagePending ? <ActivityIndicator color={colors.primary} size="small" /> : <Ionicons color={colors.ink} name="image-outline" size={25} />}
+        </Pressable> : null}
         <TextInput
           accessibilityLabel={placeholder}
           blurOnSubmit={false}
@@ -88,15 +100,15 @@ const styles = StyleSheet.create({
   },
   send: {
     alignItems: 'center',
-    backgroundColor: '#07C160',
+    backgroundColor: colors.primary,
     borderRadius: 6,
     height: 40,
     justifyContent: 'center',
     minWidth: 64,
     paddingHorizontal: spacing.md,
   },
-  sendPressed: { backgroundColor: '#06AD56' },
-  sendDisabled: { backgroundColor: '#B7DCC6' },
+  sendPressed: { backgroundColor: colors.primaryPressed },
+  sendDisabled: { backgroundColor: colors.primary, opacity:0.32 },
   sendText: { color: colors.white },
   keyboardButton: {
     alignItems: 'center',
@@ -105,5 +117,15 @@ const styles = StyleSheet.create({
     width: 40,
   },
   keyboardButtonPressed: { opacity: 0.55 },
+  mediaButton: {
+    alignItems: 'center',
+    backgroundColor: colors.white,
+    borderColor: '#E4E4E4',
+    borderRadius: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+    height: 40,
+    justifyContent: 'center',
+    width: 40,
+  },
   error: { paddingHorizontal: spacing.xs, paddingTop: spacing.xs },
 });

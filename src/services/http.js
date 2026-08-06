@@ -17,7 +17,7 @@ export function normalizeDto(value, parentKey = '') {
   if (!value || typeof value !== 'object') return value;
   return Object.fromEntries(Object.entries(value).map(([key, item]) => {
     const normalizedKey=camelizeKey(key);
-    const normalizedValue=typeof item==='string'&&item.startsWith('/uploads/')&&(normalizedKey==='avatar'||normalizedKey==='authorAvatar')?`${API_ORIGIN}${item}`:normalizeDto(item,normalizedKey);
+    const normalizedValue=typeof item==='string'&&item.startsWith('/uploads/')&&['avatar','authorAvatar','mediaUrl'].includes(normalizedKey)?`${API_ORIGIN}${item}`:normalizeDto(item,normalizedKey);
     return [normalizedKey,normalizedValue];
   }));
 }

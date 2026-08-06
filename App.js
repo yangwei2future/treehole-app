@@ -8,6 +8,8 @@ import LaunchScreen from './src/screens/LaunchScreen';
 import LoginScreen from './src/screens/LoginScreen';
 import SafetyGateScreen from './src/screens/SafetyGateScreen';
 import { colors } from './src/theme';
+import PushNotifications from './src/features/notifications/PushNotifications';
+import { navigationRef } from './src/navigation/routes';
 
 const navigationTheme = {
   ...DefaultTheme,
@@ -30,8 +32,9 @@ function AppNavigation() {
   if (needsAgreement) return <SafetyGateScreen />;
 
   return (
-    <NavigationContainer linking={linking} theme={navigationTheme}>
+    <NavigationContainer ref={navigationRef} linking={linking} theme={navigationTheme}>
       <StatusBar style="dark" />
+      <PushNotifications />
       <RootNavigator />
     </NavigationContainer>
   );
