@@ -11,6 +11,7 @@ const { createAdminRouter } = require('./admin');
 const { LocalAvatarStore } = require('./storage/avatarStore');
 const { LocalMessageImageStore } = require('./storage/messageImageStore');
 const { createPushNotifications } = require('./pushNotifications');
+const { createDevelopmentOtp } = require('./auth/developmentOtp');
 
 const route = (handler) => (req, res, next) => Promise.resolve(handler(req, res)).catch(next);
 const ok = (res, data, status = 200) => res.status(status).json({ code: 0, data });
@@ -24,7 +25,8 @@ function createApp(deps) {
   const avatarStore = deps.avatarStore || new LocalAvatarStore({ root:avatarRoot });
   const messageImageRoot = config.messageImageStorageDir || path.join(__dirname,'..','storage','messages');
   const messageImageStore = deps.messageImageStore || new LocalMessageImageStore({ root:messageImageRoot });
-  const services = deps.services || createServices({ pool, unitOfWork, repos, config, clock: deps.clock, avatarStore, messageImageStore });
+  const developmentOtp = deps.developmentOtp || (config.demoMode ? createDevelopmentOtp({ clock:deps.clock }) : null);
+  const services = deps.services || createServices({ pool, unitOfWork, repos, config, clock: deps.clock, avatarStore, messageImageStore, developmentOtp });
   const pushNotifications = deps.pushNotifications || createPushNotifications({ pool, accessToken:config.expoAccessToken });
   const auth = authenticate({ jwtSecret: config.jwtSecret, pool });
   const productAccess = [auth, requireCurrentAgreement({ pool })];
@@ -87,6 +89,7 @@ function createApp(deps) {
     return ok(res, { status: 'ready', schema_version: applied.rows[0].version });
   }));
 
+  app.post('/api/auth/code', loginLimit, route(async (req, res) => ok(res, await services.requestLoginCode(req.body))));
   app.post('/api/auth/login', loginLimit, route(async (req, res) => ok(res, await services.login({ ...req.body, city:await resolveCityFromRequest(req, config), key: requireIdempotencyKey(req) }))));
   app.get('/api/session', auth, route(async (req, res) => ok(res, await services.session(req.userId))));
   app.post('/api/session/city', auth, cityRefreshLimit, route(async (req, res) => {

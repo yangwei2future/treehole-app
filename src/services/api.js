@@ -10,6 +10,7 @@ export const sessionApi = {
   bootstrap: (signal) => request('/session', { signal }),
   getSession: (signal) => request('/session', { signal }),
   refreshCity: (signal) => request('/session/city', { method:'POST', signal }),
+  requestLoginCode: (phone, options = {}) => request('/auth/code', { method:'POST', body:{ phone }, signal:options.signal }),
   login: (phone, code, options = {}) => command('/auth/login', { phone, code }, 'login', options),
   acceptAgreement: (version, options = {}) => command('/agreements', { version }, 'agreement', options),
 };
@@ -67,7 +68,7 @@ export { createIdempotencyKey } from './idempotency';
 export { default as ApiError } from './ApiError';
 
 // Compatibility names for existing callers while routes migrate to feature hooks.
-export const auth = { login: sessionApi.login };
+export const auth = { login: sessionApi.login, requestLoginCode:sessionApi.requestLoginCode };
 export const posts = postsApi;
 export const conversations = conversationsApi;
 export const coins = coinsApi;

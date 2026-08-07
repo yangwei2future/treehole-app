@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "250003809176",
+    "project_id": "treehole-c346e",
+    "storage_bucket": "treehole-c346e.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:250003809176:android:c36e63c32901c521b701ed",
+        "android_client_info": {
+          "package_name": "com.wuzhishan.treehole"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBXWLX1wzKDdsIRbO_5D-ZW_lCO6RSOPpY"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

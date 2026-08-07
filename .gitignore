@@ -9,4 +9,5 @@ server/node_modules/
 server/storage/
 *.log
 .expo/
+.idea/
 *-firebase-adminsdk-*.json

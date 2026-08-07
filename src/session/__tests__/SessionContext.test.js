@@ -15,7 +15,7 @@ function SessionProbe() {
       <Text>{session.status}</Text>
       <Text>{session.user?.nickname || 'no-user'}</Text>
       <Text>{session.needsAgreement ? 'agreement-required' : 'agreement-ready'}</Text>
-      <Text onPress={() => session.login({ phone: '13800000001', code: '246810' })}>login</Text>
+      <Text onPress={() => session.login({ phone: '13800000001', code: '123456' })}>login</Text>
       <Text onPress={() => session.acceptAgreement()}>accept</Text>
       <Text onPress={() => session.logout()}>logout</Text>
     </>

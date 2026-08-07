@@ -58,6 +58,9 @@ export async function defaultSessionTransport({ method = 'GET', path, body, toke
 
 export function createSessionClient({ transport = defaultSessionTransport, createKey = Crypto.randomUUID } = {}) {
   return {
+    requestLoginCode({ phone }, options = {}) {
+      return transport({ method:'POST', path:'/auth/code', body:{ phone }, signal:options.signal });
+    },
     login({ phone, code }, options = {}) {
       return transport({
         method: 'POST',

@@ -6,7 +6,7 @@ const { createApp } = require('../src/app');
 async function withServer(run) {
   const pool = { query:async (sql) => ({ rows:sql.includes('schema_migrations') ? [{ version:'004_report_reason_codes.sql' }] : [{ epoch:1,account_status:'active' }] }) };
   const config = { jwtSecret:'test-secret-that-is-at-least-32-bytes', allowedOrigins:['http://localhost:8081'] };
-  const services = { login:async () => ({ token:'token', user:{ id:'1' }, required_agreement_version:'v1', accepted_agreement_version:null }) };
+  const services = { requestLoginCode:async () => ({ debug_code:'123456', expires_in:300 }), login:async () => ({ token:'token', user:{ id:'1' }, required_agreement_version:'v1', accepted_agreement_version:null }) };
   const server = createApp({ pool, config, services }).listen(0);
   await new Promise((resolve) => server.once('listening', resolve));
   try { await run(`http://127.0.0.1:${server.address().port}`); } finally { await new Promise((resolve) => server.close(resolve)); }

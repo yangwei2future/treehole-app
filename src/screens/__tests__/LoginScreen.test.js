@@ -23,20 +23,24 @@ describe('LoginScreen', () => {
 
   it('keeps invalid input and shows field guidance without calling login', async () => {
     const login = jest.fn();
-    useSession.mockReturnValue({ login });
+    const requestLoginCode = jest.fn();
+    useSession.mockReturnValue({ login, requestLoginCode });
     const view = await render(<LoginScreen />);
-    await act(async () => { fireEvent.changeText(view.getByLabelText('演示手机号'), '123'); });
+    await act(async () => { fireEvent.changeText(view.getByLabelText('手机号'), '123'); });
     await act(async () => { fireEvent.press(view.getByRole('button', { name: '进入演示' })); });
     await waitFor(() => expect(view.getByText('请输入 11 位演示手机号。')).toBeTruthy());
     expect(login).not.toHaveBeenCalled();
   });
 
-  it('submits valid demo credentials once', async () => {
+  it('requests and submits a random development code once', async () => {
     const login = jest.fn().mockResolvedValue({});
-    useSession.mockReturnValue({ login });
+    const requestLoginCode = jest.fn().mockResolvedValue({ debug_code:'654321', expires_in:300 });
+    useSession.mockReturnValue({ login, requestLoginCode });
     const view = await render(<LoginScreen />);
+    await act(async () => { fireEvent.press(view.getByRole('button', { name: '获取验证码' })); });
+    await waitFor(() => expect(view.getByText('本次验证码：654321，5 分钟内有效且只能使用一次。')).toBeTruthy());
     await act(async () => { fireEvent.press(view.getByRole('button', { name: '进入演示' })); });
-    await waitFor(() => expect(login).toHaveBeenCalledWith({ phone: '13800000001', code: '246810' }));
+    await waitFor(() => expect(login).toHaveBeenCalledWith({ phone: '13800000001', code: '654321' }));
     expect(login).toHaveBeenCalledTimes(1);
   });
 });

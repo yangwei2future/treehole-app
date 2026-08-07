@@ -9,7 +9,6 @@ function readConfig(env = process.env) {
     jwtSecret: env.JWT_SECRET,
     allowedOrigins: env.ALLOWED_ORIGINS.split(',').map((value) => value.trim()).filter(Boolean),
     demoMode: env.DEMO_MODE === 'true',
-    demoCode: env.DEMO_CODE || '246810',
     host: env.HOST || '127.0.0.1',
     port: Number(env.PORT || 3001),
     requiredAgreementVersion: env.AGREEMENT_VERSION || '2026-08-04',

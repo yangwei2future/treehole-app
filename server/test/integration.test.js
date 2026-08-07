@@ -4,6 +4,7 @@ const { Pool } = require('pg');
 const { UnitOfWork } = require('../src/db/unitOfWork');
 const { Repositories } = require('../src/repositories');
 const { createServices } = require('../src/services');
+const { createDevelopmentOtp } = require('../src/auth/developmentOtp');
 
 const databaseUrl = process.env.TEST_DATABASE_URL;
 if (!databaseUrl) {
@@ -12,10 +13,11 @@ if (!databaseUrl) {
   });
 } else {
   const pool = new Pool({ connectionString:databaseUrl });
-  const config = { jwtSecret:'integration-secret-that-is-long-enough', demoMode:true, demoCode:'246810', requiredAgreementVersion:'2026-08-04' };
+  const config = { jwtSecret:'integration-secret-that-is-long-enough', demoMode:true, requiredAgreementVersion:'2026-08-04' };
   let now = Date.parse('2026-08-05T00:00:00Z');
   const messageImageStore = { save:async () => '/uploads/messages/integration-test.jpg', remove:async () => {} };
-  const services = createServices({ pool, unitOfWork:new UnitOfWork(pool), repos:new Repositories(), config, clock:{ now:() => now }, messageImageStore });
+  const clock = { now:() => now };
+  const services = createServices({ pool, unitOfWork:new UnitOfWork(pool), repos:new Repositories(), config, clock, messageImageStore, developmentOtp:createDevelopmentOtp({ clock }) });
   const runId = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
   const phoneStem = String(Date.now()).slice(-6);
   const key = (name) => `${name}-${runId}`;
@@ -27,20 +29,25 @@ if (!databaseUrl) {
   let six;
   let seven;
 
+  const loginWithDevelopmentCode = async (phone, loginKey) => {
+    const issued = await services.requestLoginCode({ phone });
+    return services.login({ phone, code:issued.debug_code, key:loginKey });
+  };
+
   test.before(async () => {
-    one = await services.login({ phone:`137${phoneStem}01`, code:'246810', key:key('login-one') });
-    two = await services.login({ phone:`137${phoneStem}02`, code:'246810', key:key('login-two') });
-    three = await services.login({ phone:`137${phoneStem}03`, code:'246810', key:key('login-three') });
-    four = await services.login({ phone:`137${phoneStem}04`, code:'246810', key:key('login-four') });
-    five = await services.login({ phone:`137${phoneStem}05`, code:'246810', key:key('login-five') });
-    six = await services.login({ phone:`137${phoneStem}06`, code:'246810', key:key('login-six') });
-    seven = await services.login({ phone:`137${phoneStem}07`, code:'246810', key:key('login-seven') });
+    one = await loginWithDevelopmentCode(`137${phoneStem}01`, key('login-one'));
+    two = await loginWithDevelopmentCode(`137${phoneStem}02`, key('login-two'));
+    three = await loginWithDevelopmentCode(`137${phoneStem}03`, key('login-three'));
+    four = await loginWithDevelopmentCode(`137${phoneStem}04`, key('login-four'));
+    five = await loginWithDevelopmentCode(`137${phoneStem}05`, key('login-five'));
+    six = await loginWithDevelopmentCode(`137${phoneStem}06`, key('login-six'));
+    seven = await loginWithDevelopmentCode(`137${phoneStem}07`, key('login-seven'));
   });
   test.after(async () => pool.end());
 
   test('a new account gets a generated nickname and keeps it on later logins', async () => {
     assert.notEqual(one.user.nickname, '匿名旅人');
-    const signedInAgain = await services.login({ phone:`137${phoneStem}01`, code:'246810', key:key('login-one-again') });
+    const signedInAgain = await loginWithDevelopmentCode(`137${phoneStem}01`, key('login-one-again'));
     assert.equal(signedInAgain.user.nickname, one.user.nickname);
   });
 

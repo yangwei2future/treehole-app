@@ -15,6 +15,7 @@ const USER_SCOPED_PREFIXES = [
 ];
 
 const defaultClient = {
+  requestLoginCode: ({ phone }) => sessionApi.requestLoginCode(phone),
   login: ({ phone, code }) => sessionApi.login(phone, code),
   getSession: (_token, { signal } = {}) => sessionApi.getSession(signal),
   refreshCity: (_token, { signal } = {}) => sessionApi.refreshCity(signal),
@@ -150,6 +151,11 @@ export function SessionProvider({
     return session;
   }, [client, storage]);
 
+  const requestLoginCode = useCallback(async (phone) => {
+    if (typeof client.requestLoginCode !== 'function') throw new Error('LOGIN_CODE_UNAVAILABLE');
+    return client.requestLoginCode({ phone });
+  }, [client]);
+
   const refreshCity = useCallback(async (signal) => {
     const token = stateRef.current.token;
     if (!token || typeof client.refreshCity !== 'function') return null;
@@ -238,12 +244,13 @@ export function SessionProvider({
       state.acceptedAgreementVersion,
     ),
     login,
+    requestLoginCode,
     logout,
     acceptAgreement,
     refreshSession,
     refreshCity,
     updateUser,
-  }), [acceptAgreement, login, logout, refreshCity, refreshSession, state, updateUser]);
+  }), [acceptAgreement, login, logout, refreshCity, refreshSession, requestLoginCode, state, updateUser]);
 
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
 }

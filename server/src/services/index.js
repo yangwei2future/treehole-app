@@ -47,7 +47,7 @@ async function idempotent(db, actorId, operation, key, body, command, responseSt
   return response;
 }
 
-function createServices({ pool, unitOfWork, repos, config, clock = Date, avatarStore = null, messageImageStore = null }) {
+function createServices({ pool, unitOfWork, repos, config, clock = Date, avatarStore = null, messageImageStore = null, developmentOtp = null }) {
   async function lockUsers(db, ids) {
     const ordered = [...new Set(ids.map(Number))].sort((a, b) => a - b);
     for (const id of ordered) await repos.userById(db, id, true);
@@ -109,9 +109,15 @@ function createServices({ pool, unitOfWork, repos, config, clock = Date, avatarS
   }
 
   return {
+    async requestLoginCode({ phone } = {}) {
+      if (!config.demoMode || !developmentOtp) throw new AppError(403, 'DEMO_LOGIN_DISABLED', '开发验证码未启用');
+      if (!/^1\d{10}$/.test(String(phone || ''))) throw validation({ phone:['请输入 11 位手机号'] });
+      const issued = developmentOtp.issue(phone);
+      return { debug_code:issued.code, expires_in:issued.expiresInSeconds };
+    },
     async login({ phone, code, city, key }) {
       if (!config.demoMode) throw new AppError(403, 'DEMO_LOGIN_DISABLED', '演示登录未开启');
-      if (!/^1\d{10}$/.test(String(phone || '')) || String(code || '') !== config.demoCode) throw validation({ phone:['请输入 11 位演示手机号'], code:['验证码不正确'] });
+      if (!/^1\d{10}$/.test(String(phone || '')) || !developmentOtp?.verify(phone, code)) throw validation({ phone:['请输入 11 位手机号'], code:['验证码不正确或已过期，请重新获取'] });
       const outcome = await unitOfWork.withTransaction(async (db) => {
         const hash = phoneHash(phone);
         const nickname = generateNickname();
