@@ -58,17 +58,43 @@ export async function defaultSessionTransport({ method = 'GET', path, body, toke
 
 export function createSessionClient({ transport = defaultSessionTransport, createKey = Crypto.randomUUID } = {}) {
   return {
-    requestLoginCode({ phone }, options = {}) {
-      return transport({ method:'POST', path:'/auth/code', body:{ phone }, signal:options.signal });
+    requestLoginCode({ phone, installationId }, options = {}) {
+      return transport({ method:'POST', path:'/auth/otp/request', body:{ phone, installation_id:installationId }, signal:options.signal });
     },
-    login({ phone, code }, options = {}) {
+    verifyOtp({ phone, code, installationId }, options = {}) {
       return transport({
         method: 'POST',
-        path: '/auth/login',
-        body: { phone, code },
+        path: '/auth/otp/verify',
+        body: { phone, code, installation_id:installationId },
+        signal: options.signal,
+      });
+    },
+    completeRegistration(input, options = {}) {
+      return transport({
+        method: 'POST',
+        path: '/auth/register/complete',
+        body: {
+          registration_ticket: input.registrationTicket,
+          installation_id: input.installationId,
+          age_18: input.age18,
+          user_agreement_version: input.userAgreementVersion,
+          privacy_policy_version: input.privacyPolicyVersion,
+          community_guidelines_version: input.communityGuidelinesVersion,
+        },
         headers: { 'Idempotency-Key': options.idempotencyKey || createKey() },
         signal: options.signal,
       });
+    },
+    refresh(refreshToken, options = {}) {
+      return transport({
+        method: 'POST',
+        path: '/auth/refresh',
+        body: { refresh_token: refreshToken, refresh_request_id: options.refreshRequestId || createKey() },
+        signal: options.signal,
+      });
+    },
+    logout(token, options = {}) {
+      return transport({ method: 'POST', path: '/auth/logout', token, signal: options.signal });
     },
     getSession(token, options = {}) {
       return transport({ method: 'GET', path: '/session', token, signal: options.signal });

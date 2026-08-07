@@ -1,14 +1,13 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import Constants from 'expo-constants';
-import * as Crypto from 'expo-crypto';
 import React, { useEffect } from 'react';
 import { Platform } from 'react-native';
 import { pushApi } from '../../services/api';
 import { useSession } from '../../session';
 import { navigationRef, ROUTES } from '../../navigation/routes';
 import { colors } from '../../theme';
+import { getInstallationId } from '../../session/installation';
 
-const INSTALLATION_ID_KEY = 'quiet-hollow.push-installation-id';
 export const PUSH_TOKEN_KEY = 'quiet-hollow.expo-push-token';
 const PUSH_SUPPORTED = Platform.OS !== 'web' && Constants.appOwnership !== 'expo';
 // Loading expo-notifications itself throws in Expo Go on Android SDK 53+.
@@ -23,14 +22,6 @@ Notifications?.setNotificationHandler({
     shouldShowList:false,
   }),
 });
-
-async function installationId() {
-  const existing = await AsyncStorage.getItem(INSTALLATION_ID_KEY);
-  if (existing) return existing;
-  const created = Crypto.randomUUID();
-  await AsyncStorage.setItem(INSTALLATION_ID_KEY, created);
-  return created;
-}
 
 function openNotification(notification) {
   const data = notification?.request?.content?.data;
@@ -61,7 +52,7 @@ async function registerDevice() {
     || process.env.EXPO_PUBLIC_EAS_PROJECT_ID;
   if (!projectId) return null;
   const token = (await Notifications.getExpoPushTokenAsync({ projectId })).data;
-  await pushApi.register({ token, installation_id:await installationId(), platform:Platform.OS });
+  await pushApi.register({ token, installation_id:await getInstallationId(), platform:Platform.OS });
   await AsyncStorage.setItem(PUSH_TOKEN_KEY, token);
   return token;
 }
@@ -78,7 +69,7 @@ export default function PushNotifications() {
     const tokenSubscription = Notifications.addPushTokenListener(async ({ data }) => {
       if (!active || !data) return;
       try {
-        await pushApi.register({ token:data, installation_id:await installationId(), platform:Platform.OS });
+        await pushApi.register({ token:data, installation_id:await getInstallationId(), platform:Platform.OS });
         await AsyncStorage.setItem(PUSH_TOKEN_KEY, data);
       }
       catch (error) { console.warn('Push token refresh failed', error?.message || error); }

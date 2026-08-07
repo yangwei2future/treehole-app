@@ -2,7 +2,13 @@ import ApiError from './ApiError';
 
 const API_URL = process.env.EXPO_PUBLIC_API_URL || 'http://localhost:3001/api';
 const API_ORIGIN = API_URL.replace(/\/api\/?$/, '');
-let sessionBridge = { getToken: () => null, onUnauthorized: () => {}, onAgreementRequired: () => {} };
+let sessionBridge = {
+  getToken: () => null,
+  refreshAccessToken: null,
+  onUnauthorized: () => {},
+  onAgreementRequired: () => {},
+};
+let refreshFlight = null;
 
 export function configureHttp(next = {}) {
   sessionBridge = { ...sessionBridge, ...next };
@@ -44,7 +50,17 @@ async function parseResponse(response) {
   }
 }
 
-export async function request(path, { method = 'GET', body, signal, headers = {} } = {}) {
+async function refreshOnce() {
+  if (!sessionBridge.refreshAccessToken) return null;
+  if (!refreshFlight) {
+    refreshFlight = Promise.resolve(sessionBridge.refreshAccessToken()).finally(() => {
+      refreshFlight = null;
+    });
+  }
+  return refreshFlight;
+}
+
+export async function request(path, { method = 'GET', body, signal, headers = {}, skipAuthRefresh = false } = {}, attempt = 0) {
   const token = await sessionBridge.getToken?.();
   const requestHeaders = { Accept: 'application/json', ...headers };
   if (body !== undefined) requestHeaders['Content-Type'] = 'application/json';
@@ -64,7 +80,17 @@ export async function request(path, { method = 'GET', body, signal, headers = {}
   }
 
   const envelope = await parseResponse(response);
-  if (response.status === 401) await sessionBridge.onUnauthorized?.();
+  if (response.status === 401 && token && !skipAuthRefresh && attempt === 0) {
+    try {
+      const refreshedToken = await refreshOnce();
+      if (refreshedToken) return request(path, { method, body, signal, headers, skipAuthRefresh }, 1);
+    } catch (_error) {
+      // The session owner clears persisted credentials below.
+    }
+    await sessionBridge.onUnauthorized?.();
+  } else if (response.status === 401 && !skipAuthRefresh) {
+    await sessionBridge.onUnauthorized?.();
+  }
   if (response.status === 428 && envelope?.code === 'AGREEMENT_REQUIRED') {
     try { await sessionBridge.onAgreementRequired?.(); } catch (_error) { /* preserve the original typed API error */ }
   }

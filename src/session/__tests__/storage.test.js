@@ -1,6 +1,6 @@
 import { createSessionStorage } from '../storage';
 
-test('web session adapter is session-scoped and replaceable', async () => {
+test('web session adapter keeps refresh tokens in memory and never writes Web Storage', async () => {
   const values = new Map();
   const webStorage = {
     getItem: jest.fn((key) => values.get(key) || null),
@@ -9,10 +9,13 @@ test('web session adapter is session-scoped and replaceable', async () => {
   };
   const storage = createSessionStorage({ platform: 'web', webStorage, key: 'token' });
 
-  await storage.setToken('demo-token');
-  expect(await storage.getToken()).toBe('demo-token');
-  await storage.removeToken();
-  expect(await storage.getToken()).toBeNull();
+  await storage.setRefreshToken('demo-refresh');
+  expect(await storage.getRefreshToken()).toBe('demo-refresh');
+  expect(webStorage.setItem).not.toHaveBeenCalled();
+  expect(await createSessionStorage({ platform: 'web', webStorage, key: 'token' }).getRefreshToken()).toBeNull();
+  await storage.removeRefreshToken();
+  expect(await storage.getRefreshToken()).toBeNull();
+  expect(webStorage.removeItem).not.toHaveBeenCalled();
 });
 
 test('native session adapter delegates to SecureStore async methods', async () => {
@@ -24,10 +27,10 @@ test('native session adapter delegates to SecureStore async methods', async () =
   };
   const storage = createSessionStorage({ platform: 'ios', secureStore, key: 'token' });
 
-  expect(await storage.getToken()).toBe('native-token');
-  await storage.setToken('next-token');
+  expect(await storage.getRefreshToken()).toBe('native-token');
+  await storage.setRefreshToken('next-token');
   expect(secureStore.setItemAsync).toHaveBeenCalledWith('token', 'next-token', { keychainAccessible: 1 });
-  await storage.removeToken();
+  await storage.removeRefreshToken();
   expect(secureStore.deleteItemAsync).toHaveBeenCalledWith('token');
 });
 

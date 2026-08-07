@@ -7,6 +7,7 @@ import { SessionProvider, useSession } from './src/session';
 import LaunchScreen from './src/screens/LaunchScreen';
 import LoginScreen from './src/screens/LoginScreen';
 import SafetyGateScreen from './src/screens/SafetyGateScreen';
+import RegistrationScreen from './src/screens/RegistrationScreen';
 import { colors } from './src/theme';
 import PushNotifications from './src/features/notifications/PushNotifications';
 import { navigationRef } from './src/navigation/routes';
@@ -29,6 +30,7 @@ function AppNavigation() {
 
   if (status === 'restoring') return <LaunchScreen />;
   if (status === 'anonymous') return <LoginScreen />;
+  if (status === 'registration') return <RegistrationScreen />;
   if (needsAgreement) return <SafetyGateScreen />;
 
   return (

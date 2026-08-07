@@ -1,5 +1,6 @@
 const http = require('http');
 const { Pool } = require('pg');
+const { createClient } = require('redis');
 const { readConfig } = require('./config');
 const { createApp } = require('./app');
 const { attachRealtime } = require('./realtime');
@@ -8,9 +9,13 @@ async function startServer(env = process.env) {
   const config = readConfig(env);
   const pool = new Pool({ connectionString: config.databaseUrl });
   await pool.query('SELECT 1');
-  const app = createApp({ pool, config });
+  const redisClient=createClient({url:config.redisUrl});
+  redisClient.on('error',(error)=>console.error(JSON.stringify({code:'REDIS_ERROR',message:error.message})));
+  await redisClient.connect();
+  await redisClient.ping();
+  const app = createApp({ pool, config, redisClient });
   const server = http.createServer(app);
-  const io = attachRealtime({ server, pool, config, services: app.locals.services, pushNotifications:app.locals.pushNotifications });
+  const io = attachRealtime({ server, pool, config:{...config,tokenService:app.locals.tokenService}, services: app.locals.services, pushNotifications:app.locals.pushNotifications });
   app.locals.io = io;
   await new Promise((resolve) => server.listen(config.port, config.host, resolve));
   console.log(JSON.stringify({ code: 'SERVER_STARTED', host: config.host, port: config.port }));
@@ -19,11 +24,12 @@ async function startServer(env = process.env) {
     if (closing) return;
     closing = true;
     await new Promise((resolve) => io.close(resolve));
+    await redisClient.quit();
     await pool.end();
   };
   process.once('SIGTERM', close);
   process.once('SIGINT', close);
-  return { app, server, io, pool, close };
+  return { app, server, io, pool, redisClient, close };
 }
 
 if (require.main === module) {

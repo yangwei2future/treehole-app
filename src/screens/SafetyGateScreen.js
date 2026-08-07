@@ -4,17 +4,16 @@ import { AppHeader, AppText, Button, Card, Notice, Screen } from '../components'
 import { useSession } from '../session/SessionContext';
 
 export default function SafetyGateScreen() {
-  const { acceptAgreement, logout, user } = useSession();
+  const { acceptAgreement, logout, requiredAgreementVersion } = useSession();
   const [adult, setAdult] = useState(false);
   const [agreed, setAgreed] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
-  const requiredVersion = user?.requiredAgreementVersion || user?.agreement?.requiredVersion;
 
   const submit = async () => {
     if (!adult || !agreed || pending) return;
     setPending(true); setError('');
-    try { await acceptAgreement(requiredVersion); }
+    try { await acceptAgreement(requiredAgreementVersion); }
     catch (nextError) { setError(nextError?.message || '没有保存成功，请再试一次。'); }
     finally { setPending(false); }
   };

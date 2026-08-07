@@ -3,7 +3,7 @@ import { AppHeader, AppText, Button, Card, Notice, Screen, TextField } from '../
 import { useSession } from '../session/SessionContext';
 
 export default function LoginScreen() {
-  const { login, requestLoginCode } = useSession();
+  const { login, requestLoginCode, notice } = useSession();
   const [phone, setPhone] = useState('13800000001');
   const [code, setCode] = useState('');
   const [codePending, setCodePending] = useState(false);
@@ -12,13 +12,13 @@ export default function LoginScreen() {
   const [error, setError] = useState('');
 
   const submit = async () => {
-    if (!/^1\d{10}$/.test(phone.trim())) return setError('请输入 11 位演示手机号。');
-    if (!/^\d{6}$/.test(code.trim())) return setError('请输入 6 位演示验证码。');
+    if (!/^1\d{10}$/.test(phone.trim())) return setError('请输入 11 位手机号。');
+    if (!/^\d{6}$/.test(code.trim())) return setError('请输入 6 位验证码。');
     if (pending) return;
     setPending(true);
     setError('');
     try { await login({ phone: phone.trim(), code: code.trim() }); }
-    catch (nextError) { setError(nextError?.message || '演示服务暂时不可用，请稍后再试。'); }
+    catch (nextError) { setError(nextError?.message || '登录服务暂时不可用，请稍后再试。'); }
     finally { setPending(false); }
   };
 
@@ -41,14 +41,15 @@ export default function LoginScreen() {
   return (
     <Screen scroll keyboardAvoiding>
       <AppHeader title="欢迎来到 Quiet Hollow" subtitle="一处安静的匿名同伴倾听空间" />
-      <Notice tone="support">短信服务接入前，验证码由开发服务器随机生成，不会发送真实短信。</Notice>
+      <Notice tone="support">当前为开发环境，验证码由服务器随机生成并显示在本页。</Notice>
+      {notice ? <Notice tone="warning" accessibilityLiveRegion="assertive">{notice}</Notice> : null}
       {debugCode ? <Notice tone="support">本次验证码：{debugCode}，5 分钟内有效且只能使用一次。</Notice> : null}
       {error ? <Notice tone="danger" accessibilityLiveRegion="assertive">{error}</Notice> : null}
       <Card>
         <TextField label="手机号" value={phone} onChangeText={setPhone} keyboardType="phone-pad" autoComplete="tel" maxLength={11} />
         <Button title="获取验证码" variant="secondary" onPress={sendCode} pending={codePending} disabled={codePending || pending} />
         <TextField label="验证码" value={code} onChangeText={setCode} keyboardType="number-pad" maxLength={6} secureTextEntry />
-        <Button title="进入演示" onPress={submit} pending={pending} disabled={pending} accessibilityLabel="进入 Quiet Hollow 演示" />
+        <Button title="登录 / 注册" onPress={submit} pending={pending} disabled={pending} accessibilityLabel="登录或注册 Quiet Hollow" />
       </Card>
       <AppText variant="meta">你的文字会匿名出现，对方只会看到你选择公开的信息。</AppText>
     </Screen>

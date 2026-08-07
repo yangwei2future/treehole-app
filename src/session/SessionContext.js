@@ -2,35 +2,43 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 import { configureHttp, pushApi, sessionApi } from '../services/api';
+import { createIdempotencyKey } from '../services/idempotency';
+import { disconnectRealtime, setRealtimeSessionHandlers } from '../services/realtime';
+import { getInstallationId } from './installation';
 import { sessionStorage } from './storage';
-import { disconnectRealtime } from '../services/realtime';
 
 const SessionContext = createContext(null);
 const AGREEMENT_CACHE_KEY = 'quiet-hollow.agreement-version';
 const PUSH_TOKEN_KEY = 'quiet-hollow.expo-push-token';
-const USER_SCOPED_PREFIXES = [
-  'quiet-hollow.compose.',
-  'quiet-hollow.invitation.',
-  '@quiet-hollow/draft/',
-];
+const REQUIRED_AGREEMENT_VERSION = process.env.EXPO_PUBLIC_AGREEMENT_VERSION || '2026-08-04';
+const USER_SCOPED_PREFIXES = ['quiet-hollow.compose.', 'quiet-hollow.invitation.', '@quiet-hollow/draft/'];
 
 const defaultClient = {
-  requestLoginCode: ({ phone }) => sessionApi.requestLoginCode(phone),
-  login: ({ phone, code }) => sessionApi.login(phone, code),
-  getSession: (_token, { signal } = {}) => sessionApi.getSession(signal),
-  refreshCity: (_token, { signal } = {}) => sessionApi.refreshCity(signal),
-  acceptAgreement: (_token, version, options) => sessionApi.acceptAgreement(version, options),
+  requestLoginCode: async ({ phone, installationId }) => sessionApi.requestLoginCode(phone, installationId),
+  verifyOtp: async ({ phone, code, installationId }) => sessionApi.verifyOtp(phone, code, installationId),
+  completeRegistration: async (input, options) => sessionApi.completeRegistration({
+    registration_ticket: input.registrationTicket,
+    installation_id: input.installationId,
+    age_18: input.age18,
+    user_agreement_version: input.userAgreementVersion,
+    privacy_policy_version: input.privacyPolicyVersion,
+    community_guidelines_version: input.communityGuidelinesVersion,
+  }, options),
+  refresh: async (refreshToken, options) => sessionApi.refresh(refreshToken, options.refreshRequestId, options),
+  logout: async () => sessionApi.logout(),
+  getSession: async (_token, { signal } = {}) => sessionApi.getSession(signal),
+  refreshCity: async (_token, { signal } = {}) => sessionApi.refreshCity(signal),
+  acceptAgreement: async (_token, version, options) => sessionApi.acceptAgreement(version, options),
 };
 
 function normalizeSession(payload, fallbackToken = null) {
   const value = payload?.data && payload.code === 0 ? payload.data : payload;
   return {
-    token: value?.token || fallbackToken,
+    token: value?.accessToken || value?.access_token || value?.token || fallbackToken,
+    refreshToken: value?.refreshToken || value?.refresh_token || null,
     user: value?.user || null,
-    requiredAgreementVersion:
-      value?.requiredAgreementVersion ?? value?.required_agreement_version ?? null,
-    acceptedAgreementVersion:
-      value?.acceptedAgreementVersion ?? value?.accepted_agreement_version ?? null,
+    requiredAgreementVersion: value?.requiredAgreementVersion ?? value?.required_agreement_version ?? null,
+    acceptedAgreementVersion: value?.acceptedAgreementVersion ?? value?.accepted_agreement_version ?? null,
   };
 }
 
@@ -38,6 +46,16 @@ function hasPendingAgreement(required, accepted) {
   if (required == null) return false;
   if (accepted == null) return true;
   return String(required) !== String(accepted);
+}
+
+function waitForFlight(flight, signal) {
+  if (!signal) return flight;
+  if (signal.aborted) return Promise.reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+    signal.addEventListener('abort', abort, { once: true });
+    flight.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+  });
 }
 
 async function clearUserScopedCache(asyncStorage, userId) {
@@ -54,114 +72,130 @@ async function clearUserScopedCache(asyncStorage, userId) {
   if (removable.length) await asyncStorage.multiRemove(removable);
 }
 
-export function SessionProvider({
-  children,
-  client = defaultClient,
-  storage = sessionStorage,
-  asyncStorage = AsyncStorage,
-}) {
-  const [state, setState] = useState({
-    status: 'restoring',
-    token: null,
-    user: null,
-    requiredAgreementVersion: null,
-    acceptedAgreementVersion: null,
-    error: null,
-  });
+const anonymousState = (notice = null) => ({
+  status: 'anonymous', token: null, user: null, registrationTicket: null,
+  requiredAgreementVersion: null, acceptedAgreementVersion: null, error: null, notice,
+});
+
+export function SessionProvider({ children, client = defaultClient, storage = sessionStorage, asyncStorage = AsyncStorage }) {
+  const [state, setState] = useState({ ...anonymousState(), status: 'restoring' });
   const stateRef = useRef(state);
+  const refreshFlightRef = useRef(null);
+  const registrationRequestIdRef = useRef(null);
   stateRef.current = state;
 
-  const becomeAnonymous = useCallback(async () => {
+  const becomeAnonymous = useCallback(async (notice = null) => {
     disconnectRealtime();
-    try {
-      await storage.removeToken();
-    } finally {
-      setState({
-        status: 'anonymous',
-        token: null,
-        user: null,
-        requiredAgreementVersion: null,
-        acceptedAgreementVersion: null,
-        error: null,
-      });
-    }
+    const userId = stateRef.current.user?.id;
+    try { await Promise.all([storage.removeRefreshToken(), clearUserScopedCache(asyncStorage, userId)]); }
+    finally { setState(anonymousState(notice)); }
+  }, [asyncStorage, storage]);
+
+  const applySession = useCallback(async (payload) => {
+    const session = normalizeSession(payload);
+    if (!session.token || !session.refreshToken || !session.user) throw new Error('INVALID_SESSION_RESPONSE');
+    await storage.setRefreshToken(session.refreshToken);
+    setState({ status: 'authenticated', registrationTicket: null, error: null, notice: null, ...session });
+    return session;
   }, [storage]);
+
+  const refreshAccessToken = useCallback(async (refreshToken, signal) => {
+    if (!refreshFlightRef.current) {
+      // A shared refresh must not inherit one caller's AbortSignal. Otherwise an
+      // unmounted screen can cancel refresh for every concurrent request.
+      refreshFlightRef.current = (async () => {
+        const persisted = refreshToken || await storage.getRefreshToken();
+        if (!persisted) throw new Error('REFRESH_TOKEN_MISSING');
+        const payload = await client.refresh(persisted, { refreshRequestId: createIdempotencyKey('refresh') });
+        const session = await applySession(payload);
+        return session.token;
+      })().catch(async (error) => {
+        const notice = error?.code === 'SESSION_REVOKED' ? '账号已在另一台设备登录，请重新登录。' : null;
+        await becomeAnonymous(notice);
+        throw error;
+      }).finally(() => { refreshFlightRef.current = null; });
+    }
+    return waitForFlight(refreshFlightRef.current, signal);
+  }, [applySession, becomeAnonymous, client, storage]);
 
   useEffect(() => {
     configureHttp({
-      getToken: () => stateRef.current.token || storage.getToken(),
-      onUnauthorized: becomeAnonymous,
+      getToken: () => stateRef.current.token,
+      refreshAccessToken: () => refreshAccessToken(),
+      onUnauthorized: () => becomeAnonymous('登录状态已失效，请重新登录。'),
       onAgreementRequired: async () => {
         const token = stateRef.current.token;
         if (!token) return;
         const session = normalizeSession(await client.getSession(token), token);
-        if (session.user) setState({ status: 'authenticated', error: null, ...session });
+        if (session.user) setState((current) => ({ ...current, ...session, status: 'authenticated' }));
       },
     });
-    return () => configureHttp({ getToken: () => null, onUnauthorized: () => {}, onAgreementRequired: () => {} });
-  }, [becomeAnonymous, client, storage]);
-
-  const refreshSession = useCallback(async (candidateToken = stateRef.current.token, signal) => {
-    if (!candidateToken) {
-      await becomeAnonymous();
-      return null;
-    }
-    try {
-      const session = normalizeSession(await client.getSession(candidateToken, { signal }), candidateToken);
-      if (!session.user) throw new Error('INVALID_SESSION_RESPONSE');
-      setState({ status: 'authenticated', error: null, ...session });
-      return session;
-    } catch (error) {
-      if (error?.name === 'AbortError') throw error;
-      await becomeAnonymous();
-      return null;
-    }
-  }, [becomeAnonymous, client]);
+    setRealtimeSessionHandlers({
+      getAccessToken: () => stateRef.current.token,
+      refreshAccessToken: () => refreshAccessToken(),
+      onSessionRevoked: () => becomeAnonymous('账号已在另一台设备登录，请重新登录。'),
+    });
+    return () => {
+      configureHttp({ getToken: () => null, refreshAccessToken: null, onUnauthorized: () => {}, onAgreementRequired: () => {} });
+      setRealtimeSessionHandlers({});
+    };
+  }, [becomeAnonymous, client, refreshAccessToken]);
 
   useEffect(() => {
     const controller = new AbortController();
-    let active = true;
     (async () => {
       try {
-        const token = await storage.getToken();
-        if (!active) return;
-        if (!token) {
-          await becomeAnonymous();
-          return;
-        }
-        await refreshSession(token, controller.signal);
+        const refreshToken = await storage.getRefreshToken();
+        if (!refreshToken) return setState(anonymousState());
+        await refreshAccessToken(refreshToken, controller.signal);
       } catch (error) {
-        if (active && error?.name !== 'AbortError') await becomeAnonymous();
+        if (error?.name !== 'AbortError') await becomeAnonymous();
       }
     })();
-    return () => {
-      active = false;
-      controller.abort();
-    };
-  }, [becomeAnonymous, refreshSession, storage]);
+    return () => controller.abort();
+  }, [becomeAnonymous, refreshAccessToken, storage]);
+
+  const requestLoginCode = useCallback(async (phone) => client.requestLoginCode({ phone, installationId: await getInstallationId(asyncStorage) }), [asyncStorage, client]);
 
   const login = useCallback(async (credentialsOrPhone, maybeCode) => {
-    const credentials = typeof credentialsOrPhone === 'object'
-      ? credentialsOrPhone
-      : { phone: credentialsOrPhone, code: maybeCode };
-    const session = normalizeSession(await client.login(credentials));
-    if (!session.token || !session.user) throw new Error('INVALID_LOGIN_RESPONSE');
-    await storage.setToken(session.token);
-    setState({ status: 'authenticated', error: null, ...session });
-    return session;
-  }, [client, storage]);
+    const credentials = typeof credentialsOrPhone === 'object' ? credentialsOrPhone : { phone: credentialsOrPhone, code: maybeCode };
+    const installationId = await getInstallationId(asyncStorage);
+    const result = await client.verifyOtp({ ...credentials, installationId });
+    if (result?.next === 'registration') {
+      if (!result.registrationTicket && !result.registration_ticket) throw new Error('INVALID_REGISTRATION_RESPONSE');
+      registrationRequestIdRef.current = createIdempotencyKey('register');
+      setState({ ...anonymousState(), status: 'registration', registrationTicket: result.registrationTicket || result.registration_ticket, requiredAgreementVersion: REQUIRED_AGREEMENT_VERSION });
+      return result;
+    }
+    return applySession(result);
+  }, [applySession, asyncStorage, client]);
 
-  const requestLoginCode = useCallback(async (phone) => {
-    if (typeof client.requestLoginCode !== 'function') throw new Error('LOGIN_CODE_UNAVAILABLE');
-    return client.requestLoginCode({ phone });
-  }, [client]);
+  const completeRegistration = useCallback(async ({ age18, accepted }) => {
+    if (!age18 || !accepted || !stateRef.current.registrationTicket) throw new Error('REGISTRATION_CONFIRMATION_REQUIRED');
+    const installationId = await getInstallationId(asyncStorage);
+    const result = await client.completeRegistration({
+      registrationTicket: stateRef.current.registrationTicket,
+      installationId,
+      age18: true,
+      userAgreementVersion: REQUIRED_AGREEMENT_VERSION,
+      privacyPolicyVersion: REQUIRED_AGREEMENT_VERSION,
+      communityGuidelinesVersion: REQUIRED_AGREEMENT_VERSION,
+    }, { idempotencyKey: registrationRequestIdRef.current || createIdempotencyKey('register') });
+    registrationRequestIdRef.current = null;
+    return applySession(result);
+  }, [applySession, asyncStorage, client]);
+
+  const refreshSession = useCallback(async (_candidateToken, signal) => {
+    await refreshAccessToken(null, signal);
+    return stateRef.current;
+  }, [refreshAccessToken]);
 
   const refreshCity = useCallback(async (signal) => {
     const token = stateRef.current.token;
     if (!token || typeof client.refreshCity !== 'function') return null;
     try {
       const result = await client.refreshCity(token, { signal });
-      if (result?.user) setState((current) => ({ ...current, user:result.user }));
+      if (result?.user) setState((current) => ({ ...current, user: result.user }));
       return result;
     } catch (error) {
       if (error?.name === 'AbortError') throw error;
@@ -178,25 +212,15 @@ export function SessionProvider({
       if (nextState === 'active' && previousState !== 'active') refreshCity();
       previousState = nextState;
     });
-    return () => {
-      controller.abort();
-      subscription.remove();
-    };
+    return () => { controller.abort(); subscription.remove(); };
   }, [refreshCity, state.status]);
 
   const acceptAgreement = useCallback(async (version = stateRef.current.requiredAgreementVersion) => {
     const { token } = stateRef.current;
     if (!token || version == null) throw new Error('AGREEMENT_VERSION_UNAVAILABLE');
     const result = normalizeSession(await client.acceptAgreement(token, version), token);
-    const acceptedAgreementVersion =
-      result.acceptedAgreementVersion ?? version;
-    setState((current) => ({
-      ...current,
-      acceptedAgreementVersion,
-      requiredAgreementVersion: result.requiredAgreementVersion ?? current.requiredAgreementVersion,
-      user: result.user || current.user,
-      error: null,
-    }));
+    const acceptedAgreementVersion = result.acceptedAgreementVersion ?? version;
+    setState((current) => ({ ...current, acceptedAgreementVersion, requiredAgreementVersion: result.requiredAgreementVersion ?? current.requiredAgreementVersion, user: result.user || current.user }));
     await asyncStorage.setItem(AGREEMENT_CACHE_KEY, String(acceptedAgreementVersion));
     return result;
   }, [asyncStorage, client]);
@@ -207,50 +231,26 @@ export function SessionProvider({
     try {
       const pushToken = await asyncStorage.getItem?.(PUSH_TOKEN_KEY);
       if (pushToken) {
-        try { await pushApi.unregister(pushToken); } catch (_error) { /* stale tokens are reassigned on the next login */ }
+        try { await pushApi.unregister(pushToken); } catch (_error) { /* stale token is harmless */ }
         await asyncStorage.removeItem?.(PUSH_TOKEN_KEY);
       }
-      await Promise.all([
-        storage.removeToken(),
-        clearUserScopedCache(asyncStorage, userId),
-      ]);
-    } finally {
-      if (typeof window !== 'undefined' && window.history?.replaceState) {
-        window.history.replaceState({}, '', '/login');
+      if (stateRef.current.token && typeof client.logout === 'function') {
+        try { await client.logout(stateRef.current.token); } catch (_error) { /* local logout must still complete */ }
       }
-      setState({
-        status: 'anonymous',
-        token: null,
-        user: null,
-        requiredAgreementVersion: null,
-        acceptedAgreementVersion: null,
-        error: null,
-      });
+      await Promise.all([storage.removeRefreshToken(), clearUserScopedCache(asyncStorage, userId)]);
+    } finally {
+      if (typeof window !== 'undefined' && window.history?.replaceState) window.history.replaceState({}, '', '/login');
+      setState(anonymousState());
     }
-  }, [asyncStorage, storage]);
+  }, [asyncStorage, client, storage]);
 
-  const updateUser = useCallback((nextUser) => {
-    setState((current) => ({
-      ...current,
-      user: typeof nextUser === 'function' ? nextUser(current.user) : nextUser,
-    }));
-  }, []);
-
+  const updateUser = useCallback((nextUser) => setState((current) => ({ ...current, user: typeof nextUser === 'function' ? nextUser(current.user) : nextUser })), []);
   const value = useMemo(() => ({
     ...state,
     isAuthenticated: state.status === 'authenticated',
-    needsAgreement: state.status === 'authenticated' && hasPendingAgreement(
-      state.requiredAgreementVersion,
-      state.acceptedAgreementVersion,
-    ),
-    login,
-    requestLoginCode,
-    logout,
-    acceptAgreement,
-    refreshSession,
-    refreshCity,
-    updateUser,
-  }), [acceptAgreement, login, logout, refreshCity, refreshSession, requestLoginCode, state, updateUser]);
+    needsAgreement: state.status === 'authenticated' && hasPendingAgreement(state.requiredAgreementVersion, state.acceptedAgreementVersion),
+    login, requestLoginCode, completeRegistration, logout, acceptAgreement, refreshSession, refreshCity, updateUser,
+  }), [acceptAgreement, completeRegistration, login, logout, refreshCity, refreshSession, requestLoginCode, state, updateUser]);
 
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
 }

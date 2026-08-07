@@ -21,12 +21,25 @@ function cors(origins) {
   };
 }
 
-function authenticate({ jwtSecret, pool }) {
+function authenticate({ jwtSecret, pool, tokenService = null, allowLegacyJwt = false }) {
   return async (req, _res, next) => {
     try {
       const header = req.get('Authorization') || '';
       if (!header.startsWith('Bearer ')) throw new Error('missing');
-      const token = jwt.verify(header.slice(7), jwtSecret);
+      let token;
+      try { token = tokenService ? tokenService.verifyAccess(header.slice(7)) : jwt.verify(header.slice(7),jwtSecret); }
+      catch (error) {
+        if(!allowLegacyJwt||!jwtSecret) throw error;
+        token=jwt.verify(header.slice(7),jwtSecret);
+      }
+      if (token.typ === 'access') {
+        const account=await pool.query(`SELECT session_version,status,account_status FROM app_users WHERE id=$1`,[String(token.sub)]);
+        if(!account.rows[0]||account.rows[0].status!=='active'||account.rows[0].account_status!=='active'||Number(account.rows[0].session_version)!==Number(token.session_version)) throw new AppError(401,'SESSION_REVOKED','账号已在其他设备登录，请重新登录');
+        req.userId=String(token.sub);
+        req.sessionVersion=Number(token.session_version);
+        return next();
+      }
+      if(!allowLegacyJwt) throw new Error('legacy_disabled');
       const epoch = await pool.query(
         `SELECT rs.epoch,u.account_status
            FROM runtime_state rs
@@ -38,8 +51,8 @@ function authenticate({ jwtSecret, pool }) {
       if (epoch.rows[0].account_status === 'suspended') return next(new AppError(403, 'ACCOUNT_SUSPENDED', '账号已被社区封禁'));
       req.userId = String(token.sub);
       next();
-    } catch {
-      next(new AppError(401, 'UNAUTHENTICATED', '登录状态已失效，请重新登录'));
+    } catch (error) {
+      next(error instanceof AppError ? error : new AppError(401, 'UNAUTHENTICATED', '登录状态已失效，请重新登录'));
     }
   };
 }

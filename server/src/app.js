@@ -12,10 +12,16 @@ const { LocalAvatarStore } = require('./storage/avatarStore');
 const { LocalMessageImageStore } = require('./storage/messageImageStore');
 const { createPushNotifications } = require('./pushNotifications');
 const { createDevelopmentOtp } = require('./auth/developmentOtp');
+const { createPhoneCrypto } = require('./account/phoneCrypto');
+const { createTokenService } = require('./account/tokenService');
+const { RedisOtpStore, MemoryOtpStore } = require('./account/otpStore');
+const { DevelopmentSmsGateway } = require('./account/smsGateway');
+const { createAccountService } = require('./account/accountService');
+const { AppError } = require('./errors');
 
 const route = (handler) => (req, res, next) => Promise.resolve(handler(req, res)).catch(next);
 const ok = (res, data, status = 200) => res.status(status).json({ code: 0, data });
-const REQUIRED_SCHEMA_VERSION = '018_push_notification_tokens.sql';
+const REQUIRED_SCHEMA_VERSION = '020_refresh_retry_responses.sql';
 
 function createApp(deps) {
   const { pool, config } = deps;
@@ -28,7 +34,20 @@ function createApp(deps) {
   const developmentOtp = deps.developmentOtp || (config.demoMode ? createDevelopmentOtp({ clock:deps.clock }) : null);
   const services = deps.services || createServices({ pool, unitOfWork, repos, config, clock: deps.clock, avatarStore, messageImageStore, developmentOtp });
   const pushNotifications = deps.pushNotifications || createPushNotifications({ pool, accessToken:config.expoAccessToken });
-  const auth = authenticate({ jwtSecret: config.jwtSecret, pool });
+  const phoneCrypto=deps.phoneCrypto||createPhoneCrypto({ hmacKey:config.phoneHmacKey||`${config.jwtSecret}:phone-hmac`,encryptionKey:config.phoneEncryptionKey||`${config.jwtSecret}:phone-encryption`,hmacKeyVersion:config.phoneHmacKeyVersion||'1',cipherKeyVersion:config.phoneCipherKeyVersion||'1' });
+  const tokenService=deps.tokenService||createTokenService(config,deps.clock);
+  const otpStore=deps.otpStore||(deps.redisClient?new RedisOtpStore({client:deps.redisClient,secret:config.otpHmacKey,clock:deps.clock}):new MemoryOtpStore({secret:config.otpHmacKey,clock:deps.clock}));
+  const useDevelopmentSms=config.developmentSmsGateway!==false;
+  if(!useDevelopmentSms&&!deps.smsGateway) throw new Error('Aliyun SmsGateway is not implemented; refusing to start without a real adapter');
+  const smsGateway=deps.smsGateway||(useDevelopmentSms?new DevelopmentSmsGateway():null);
+  const accountService=deps.accountService||createAccountService({pool,unitOfWork,config,phoneCrypto,tokenService,otpStore,smsGateway,clock:deps.clock,onSessionRevoked:(accountId)=>{
+    const io=app?.locals?.io;
+    if(!io)return;
+    const room=`account:${accountId}`;
+    io.to(room).emit('session:revoked',{code:'SESSION_REVOKED'});
+    io.in(room).disconnectSockets(true);
+  }});
+  const auth = authenticate({ jwtSecret: config.jwtSecret, pool, tokenService, allowLegacyJwt:config.allowLegacyJwt });
   const productAccess = [auth, requireCurrentAgreement({ pool })];
   const operationLimit = (operation, limit = 30) => createRateLimiter({ limit, key: (req) => `${req.userId}:${operation}` });
   const loginLimit = createRateLimiter({ limit: 8, key: (req) => req.ip });
@@ -44,6 +63,8 @@ function createApp(deps) {
   const app = express();
   app.locals.services = services;
   app.locals.pushNotifications = pushNotifications;
+  app.locals.accountService=accountService;
+  app.locals.tokenService=tokenService;
   app.set('trust proxy', config.trustProxy ? 1 : false);
   app.disable('x-powered-by');
   app.use(requestContext, cors(config.allowedOrigins));
@@ -89,8 +110,13 @@ function createApp(deps) {
     return ok(res, { status: 'ready', schema_version: applied.rows[0].version });
   }));
 
-  app.post('/api/auth/code', loginLimit, route(async (req, res) => ok(res, await services.requestLoginCode(req.body))));
-  app.post('/api/auth/login', loginLimit, route(async (req, res) => ok(res, await services.login({ ...req.body, city:await resolveCityFromRequest(req, config), key: requireIdempotencyKey(req) }))));
+  app.post('/api/auth/code', route(async()=>{throw new AppError(410,'AUTH_API_UPGRADED','请更新客户端后重新登录');}));
+  app.post('/api/auth/login', route(async()=>{throw new AppError(410,'AUTH_API_UPGRADED','请更新客户端后重新登录');}));
+  app.post('/api/auth/otp/request', loginLimit, route(async(req,res)=>ok(res,await accountService.requestOtp(req.body,{ip:req.ip}))));
+  app.post('/api/auth/otp/verify', loginLimit, route(async(req,res)=>ok(res,await accountService.verifyOtp(req.body,await resolveCityFromRequest(req,config)))));
+  app.post('/api/auth/register/complete', loginLimit, route(async(req,res)=>ok(res,await accountService.completeRegistration(req.body,requireIdempotencyKey(req),await resolveCityFromRequest(req,config)),201)));
+  app.post('/api/auth/refresh', loginLimit, route(async(req,res)=>ok(res,await accountService.refresh(req.body))));
+  app.post('/api/auth/logout', auth, route(async(req,res)=>ok(res,await accountService.logout(req.userId))));
   app.get('/api/session', auth, route(async (req, res) => ok(res, await services.session(req.userId))));
   app.post('/api/session/city', auth, cityRefreshLimit, route(async (req, res) => {
     const due = await services.claimCityRefresh(req.userId);

@@ -10,8 +10,11 @@ export const sessionApi = {
   bootstrap: (signal) => request('/session', { signal }),
   getSession: (signal) => request('/session', { signal }),
   refreshCity: (signal) => request('/session/city', { method:'POST', signal }),
-  requestLoginCode: (phone, options = {}) => request('/auth/code', { method:'POST', body:{ phone }, signal:options.signal }),
-  login: (phone, code, options = {}) => command('/auth/login', { phone, code }, 'login', options),
+  requestLoginCode: (phone, installationId, options = {}) => request('/auth/otp/request', { method:'POST', body:{ phone, installation_id:installationId }, signal:options.signal, skipAuthRefresh:true }),
+  verifyOtp: (phone, code, installationId, options = {}) => request('/auth/otp/verify', { method:'POST', body:{ phone, code, installation_id:installationId }, signal:options.signal, skipAuthRefresh:true }),
+  completeRegistration: (input, options = {}) => command('/auth/register/complete', input, 'register', { ...options, headers:{ ...options.headers }, skipAuthRefresh:true }),
+  refresh: (refreshToken, refreshRequestId, options = {}) => request('/auth/refresh', { method:'POST', body:{ refresh_token:refreshToken, refresh_request_id:refreshRequestId }, signal:options.signal, skipAuthRefresh:true }),
+  logout: (options = {}) => request('/auth/logout', { method:'POST', signal:options.signal }),
   acceptAgreement: (version, options = {}) => command('/agreements', { version }, 'agreement', options),
 };
 
@@ -68,7 +71,7 @@ export { createIdempotencyKey } from './idempotency';
 export { default as ApiError } from './ApiError';
 
 // Compatibility names for existing callers while routes migrate to feature hooks.
-export const auth = { login: sessionApi.login, requestLoginCode:sessionApi.requestLoginCode };
+export const auth = { login: sessionApi.verifyOtp, requestLoginCode:sessionApi.requestLoginCode };
 export const posts = postsApi;
 export const conversations = conversationsApi;
 export const coins = coinsApi;

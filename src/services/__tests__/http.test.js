@@ -45,4 +45,28 @@ describe('HTTP transport', () => {
   it('normalizes nested values without mutating scalars', () => {
     expect(normalizeDto({ outer_value: [{ inner_value: 1 }] })).toEqual({ outerValue: [{ innerValue: 1 }] });
   });
+
+  it('single-flights refresh and retries concurrent 401 responses once', async () => {
+    let token = 'expired-access';
+    let refreshCalls = 0;
+    configureHttp({
+      getToken: () => token,
+      refreshAccessToken: async () => {
+        refreshCalls += 1;
+        token = 'fresh-access';
+        return token;
+      },
+      onUnauthorized: jest.fn(),
+    });
+    fetch
+      .mockResolvedValueOnce(response(401, { code: 'UNAUTHENTICATED' }))
+      .mockResolvedValueOnce(response(401, { code: 'UNAUTHENTICATED' }))
+      .mockResolvedValue(response(200, { code: 0, data: { ok: true } }));
+
+    await expect(Promise.all([request('/one'), request('/two')])).resolves.toEqual([{ ok: true }, { ok: true }]);
+    expect(refreshCalls).toBe(1);
+    expect(fetch).toHaveBeenLastCalledWith(expect.stringContaining('/two'), expect.objectContaining({
+      headers: expect.objectContaining({ Authorization: 'Bearer fresh-access' }),
+    }));
+  });
 });

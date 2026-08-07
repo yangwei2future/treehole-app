@@ -1,47 +1,41 @@
 import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 
-export const SESSION_TOKEN_KEY = 'quiet-hollow.session-token';
-
-function getWebSessionStorage() {
-  try {
-    return globalThis?.sessionStorage || null;
-  } catch (error) {
-    return null;
-  }
-}
+export const SESSION_TOKEN_KEY = 'quiet-hollow.refresh-token';
 
 export function createSessionStorage({
   platform = Platform.OS,
   secureStore = SecureStore,
-  webStorage = getWebSessionStorage(),
   key = SESSION_TOKEN_KEY,
 } = {}) {
   if (platform === 'web') {
+    // The web preview deliberately has no durable login. Keeping this value in
+    // the adapter closure prevents refresh credentials from reaching Web
+    // Storage, where injected JavaScript could recover them after a reload.
+    let inMemoryRefreshToken = null;
     return {
-      async getToken() {
-        return webStorage?.getItem(key) || null;
+      async getRefreshToken() {
+        return inMemoryRefreshToken;
       },
-      async setToken(token) {
-        if (!webStorage) throw new Error('SESSION_STORAGE_UNAVAILABLE');
-        webStorage.setItem(key, token);
+      async setRefreshToken(token) {
+        inMemoryRefreshToken = token || null;
       },
-      async removeToken() {
-        webStorage?.removeItem(key);
+      async removeRefreshToken() {
+        inMemoryRefreshToken = null;
       },
     };
   }
 
   return {
-    async getToken() {
+    async getRefreshToken() {
       return secureStore.getItemAsync(key);
     },
-    async setToken(token) {
+    async setRefreshToken(token) {
       await secureStore.setItemAsync(key, token, {
         keychainAccessible: secureStore.WHEN_UNLOCKED,
       });
     },
-    async removeToken() {
+    async removeRefreshToken() {
       await secureStore.deleteItemAsync(key);
     },
   };

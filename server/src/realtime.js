@@ -9,10 +9,33 @@ function publicSocketError(error) {
   };
 }
 
+function authError(code) {
+  const error=new Error(code);
+  error.code=code;
+  error.data={code};
+  return error;
+}
+
 async function authenticateSocket(socket, { pool, config }) {
   const tokenValue = socket.handshake.auth?.token;
-  if (typeof tokenValue !== 'string' || !tokenValue) throw new Error('UNAUTHENTICATED');
-  const token = jwt.verify(tokenValue, config.jwtSecret);
+  if (typeof tokenValue !== 'string' || !tokenValue) throw authError('UNAUTHENTICATED');
+  let token;
+  try { token=config.tokenService?config.tokenService.verifyAccess(tokenValue):jwt.verify(tokenValue,config.jwtSecret); }
+  catch (error) {
+    if(error?.name==='TokenExpiredError') throw authError('TOKEN_EXPIRED');
+    if(!config.allowLegacyJwt||!config.jwtSecret) throw authError('UNAUTHENTICATED');
+    try { token=jwt.verify(tokenValue,config.jwtSecret); } catch(inner){ if(inner?.name==='TokenExpiredError')throw authError('TOKEN_EXPIRED'); throw authError('UNAUTHENTICATED'); }
+  }
+  if(token.typ==='access') {
+    const result=await pool.query(`SELECT u.session_version,u.status,u.account_status,rs.required_agreement_version,
+      EXISTS(SELECT 1 FROM agreements a WHERE a.user_id=u.id AND a.agreement_version=rs.required_agreement_version) accepted
+      FROM app_users u CROSS JOIN runtime_state rs WHERE u.id=$1 AND rs.singleton=true`,[String(token.sub)]);
+    const state=result.rows[0];
+    if(!state||state.status!=='active'||state.account_status!=='active'||Number(state.session_version)!==Number(token.session_version)) throw authError('SESSION_REVOKED');
+    if(!state.accepted) throw authError('AGREEMENT_REQUIRED');
+    return String(token.sub);
+  }
+  if(!config.allowLegacyJwt) throw authError('UNAUTHENTICATED');
   const result = await pool.query(
     `SELECT rs.epoch, rs.required_agreement_version,u.account_status,
             EXISTS (
@@ -25,7 +48,7 @@ async function authenticateSocket(socket, { pool, config }) {
     [String(token.sub)],
   );
   const state = result.rows[0];
-  if (!state?.account_status || state.account_status === 'suspended' || Number(token.epoch) !== Number(state.epoch) || !state.accepted) throw new Error('UNAUTHENTICATED');
+  if (!state?.account_status || state.account_status === 'suspended' || Number(token.epoch) !== Number(state.epoch) || !state.accepted) throw authError('UNAUTHENTICATED');
   return String(token.sub);
 }
 
@@ -38,22 +61,24 @@ function attachRealtime({ server, pool, config, services, pushNotifications }) {
 
   io.use(async (socket, next) => {
     try {
-      socket.data.userId = await authenticateSocket(socket, { pool, config });
+      socket.data.userId = await authenticateSocket(socket, { pool, config:{...config,tokenService:config.tokenService} });
       socket.data.sentAt = [];
       next();
-    } catch (_error) {
-      next(new Error('UNAUTHENTICATED'));
+    } catch (error) {
+      next(authError(error?.code||error?.data?.code||'UNAUTHENTICATED'));
     }
   });
 
   io.on('connection', (socket) => {
     socket.join(`user:${socket.data.userId}`);
+    socket.join(`account:${socket.data.userId}`);
     console.log(JSON.stringify({ code: 'SOCKET_CONNECTED', socket_id: socket.id, user_id: socket.data.userId }));
     socket.on('disconnect', (reason) => {
       console.log(JSON.stringify({ code: 'SOCKET_DISCONNECTED', socket_id: socket.id, user_id: socket.data.userId, reason }));
     });
     socket.on('conversation:join', async ({ conversationId } = {}, acknowledge = () => {}) => {
       try {
+        await authenticateSocket(socket,{pool,config:{...config,tokenService:config.tokenService}});
         const id = String(conversationId || '');
         await services.listMessages(socket.data.userId, id, { limit: 1 });
         await socket.join(`conversation:${id}`);
@@ -78,6 +103,7 @@ function attachRealtime({ server, pool, config, services, pushNotifications }) {
       }
       socket.data.sentAt.push(now);
       try {
+        await authenticateSocket(socket,{pool,config:{...config,tokenService:config.tokenService}});
         const id = String(conversationId || '');
         const message = await services.sendMessage(socket.data.userId, id, { text }, String(clientId || ''));
         const payload = {

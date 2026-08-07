@@ -27,8 +27,8 @@ describe('LoginScreen', () => {
     useSession.mockReturnValue({ login, requestLoginCode });
     const view = await render(<LoginScreen />);
     await act(async () => { fireEvent.changeText(view.getByLabelText('手机号'), '123'); });
-    await act(async () => { fireEvent.press(view.getByRole('button', { name: '进入演示' })); });
-    await waitFor(() => expect(view.getByText('请输入 11 位演示手机号。')).toBeTruthy());
+    await act(async () => { fireEvent.press(view.getByRole('button', { name: '登录 / 注册' })); });
+    await waitFor(() => expect(view.getByText('请输入 11 位手机号。')).toBeTruthy());
     expect(login).not.toHaveBeenCalled();
   });
 
@@ -39,7 +39,7 @@ describe('LoginScreen', () => {
     const view = await render(<LoginScreen />);
     await act(async () => { fireEvent.press(view.getByRole('button', { name: '获取验证码' })); });
     await waitFor(() => expect(view.getByText('本次验证码：654321，5 分钟内有效且只能使用一次。')).toBeTruthy());
-    await act(async () => { fireEvent.press(view.getByRole('button', { name: '进入演示' })); });
+    await act(async () => { fireEvent.press(view.getByRole('button', { name: '登录 / 注册' })); });
     await waitFor(() => expect(login).toHaveBeenCalledWith({ phone: '13800000001', code: '654321' }));
     expect(login).toHaveBeenCalledTimes(1);
   });
