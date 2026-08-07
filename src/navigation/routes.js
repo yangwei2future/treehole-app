@@ -16,6 +16,8 @@ export const ROUTES = Object.freeze({
   HistoryMessages: 'HistoryMessages',
   EditProfile: 'EditProfile',
   SafetyCenter: 'SafetyCenter',
+  PhoneChange: 'PhoneChange',
+  AccountDeletion: 'AccountDeletion',
   Report: 'Report',
 });
 
@@ -39,6 +41,8 @@ export const linking = {
       HistoryMessages: 'profile/messages/history',
       EditProfile: 'profile/edit',
       SafetyCenter: 'safety-center',
+      PhoneChange: 'profile/phone',
+      AccountDeletion: 'profile/delete-account',
       Report: 'report/:targetType/:targetId',
     },
   },

@@ -3,7 +3,7 @@ import { createIdempotencyKey, withIdempotency } from './idempotency';
 
 const command = (path, body, prefix, options = {}) => {
   const key = options.idempotencyKey || createIdempotencyKey(prefix);
-  return request(path, { method: options.method || 'POST', body, signal: options.signal, headers: { ...withIdempotency(key), ...options.headers } });
+  return request(path, { method: options.method || 'POST', body, signal: options.signal, skipAuthRefresh:options.skipAuthRefresh, headers: { ...withIdempotency(key), ...options.headers } });
 };
 
 export const sessionApi = {
@@ -24,6 +24,18 @@ export const postsApi = {
   open: (postId, options = {}) => command(`/posts/${encodeURIComponent(postId)}/open`, {}, 'post-open', options),
   startConversation: (postId, text, options = {}) => command(`/posts/${encodeURIComponent(postId)}/conversation`, { text }, 'conversation-start', options),
   create: (input, options = {}) => command('/posts', input, 'post', options),
+};
+
+export const accountApi = {
+  requestCurrentPhoneCode: (installationId, options = {}) => request('/account/phone-change/current/request', { method:'POST', body:{ installation_id:installationId }, signal:options.signal }),
+  verifyCurrentPhoneCode: (code, installationId, options = {}) => request('/account/phone-change/current/verify', { method:'POST', body:{ code, installation_id:installationId }, signal:options.signal }),
+  requestNewPhoneCode: (changeTicket, newPhone, installationId, options = {}) => request('/account/phone-change/new/request', { method:'POST', body:{ change_ticket:changeTicket, new_phone:newPhone, installation_id:installationId }, signal:options.signal }),
+  completePhoneChange: (changeTicket, newPhone, newCode, installationId, options = {}) => command('/account/phone-change/complete', { change_ticket:changeTicket, new_phone:newPhone, new_code:newCode, installation_id:installationId }, 'phone-change', options),
+  requestDeletionCode: (installationId, options = {}) => request('/account/deletion/otp/request', { method:'POST', body:{ installation_id:installationId }, signal:options.signal }),
+  requestDeletion: (code, installationId, options = {}) => command('/account/deletion/request', { code, installation_id:installationId }, 'account-deletion', options),
+  getDeletionStatus: (recoveryTicket, installationId, options = {}) => request(`/account/status${queryString({ installation_id:installationId })}`, { signal:options.signal, headers:{ Authorization:`Bearer ${recoveryTicket}` }, skipAuthRefresh:true }),
+  requestRecoveryCode: (recoveryTicket, phone, installationId, options = {}) => request('/account/deletion/recovery/otp/request', { method:'POST', body:{ recovery_ticket:recoveryTicket, phone, installation_id:installationId }, headers:{ Authorization:`Bearer ${recoveryTicket}` }, signal:options.signal, skipAuthRefresh:true }),
+  cancelDeletion: (recoveryTicket, phone, code, installationId, options = {}) => command('/account/deletion/cancel', { recovery_ticket:recoveryTicket, phone, code, installation_id:installationId }, 'deletion-cancel', { ...options, headers:{ ...options.headers, Authorization:`Bearer ${recoveryTicket}` }, skipAuthRefresh:true }),
 };
 
 export const invitationsApi = {

@@ -17,12 +17,15 @@ async function startServer(env = process.env) {
   const server = http.createServer(app);
   const io = attachRealtime({ server, pool, config:{...config,tokenService:app.locals.tokenService}, services: app.locals.services, pushNotifications:app.locals.pushNotifications });
   app.locals.io = io;
+  const deletionTimer=setInterval(()=>app.locals.deletionWorker.runOnce().catch((error)=>console.error(JSON.stringify({code:'DELETION_WORKER_FAILED',message:error.message}))),30_000);
+  deletionTimer.unref();
   await new Promise((resolve) => server.listen(config.port, config.host, resolve));
   console.log(JSON.stringify({ code: 'SERVER_STARTED', host: config.host, port: config.port }));
   let closing = false;
   const close = async () => {
     if (closing) return;
     closing = true;
+    clearInterval(deletionTimer);
     await new Promise((resolve) => io.close(resolve));
     await redisClient.quit();
     await pool.end();

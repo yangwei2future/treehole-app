@@ -13,6 +13,8 @@ import PostDetailScreen from '../screens/PostDetailScreen';
 import ProfileScreen from '../screens/ProfileScreen';
 import ReportScreen from '../screens/ReportScreen';
 import SafetyCenterScreen from '../screens/SafetyCenterScreen';
+import PhoneChangeScreen from '../screens/PhoneChangeScreen';
+import AccountDeletionScreen from '../screens/AccountDeletionScreen';
 import { ROUTES } from './routes';
 import { UnreadProvider, useUnread } from '../features/messages/UnreadContext';
 
@@ -101,6 +103,8 @@ function AppNavigator() {
       <Stack.Screen name={ROUTES.HistoryMessages} component={HistoryMessagesScreen} />
       <Stack.Screen name={ROUTES.EditProfile} component={EditProfileScreen} />
       <Stack.Screen name={ROUTES.SafetyCenter} component={SafetyCenterScreen} />
+      <Stack.Screen name={ROUTES.PhoneChange} component={PhoneChangeScreen} />
+      <Stack.Screen name={ROUTES.AccountDeletion} component={AccountDeletionScreen} />
       <Stack.Screen name={ROUTES.Report} component={ReportScreen} options={{ presentation: 'modal' }} />
     </Stack.Navigator>
   );

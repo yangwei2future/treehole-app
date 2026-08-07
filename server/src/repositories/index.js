@@ -11,12 +11,12 @@ class Repositories {
     return result.rows[0].balance;
   }
   async scopedPost(db, id, userId, lock = false) {
-    const result = await db.query(`SELECT p.*,u.nickname author_nickname,u.avatar_data author_avatar,u.city author_city,COALESCE((SELECT count(*) FROM invitations i WHERE i.post_id=p.id AND i.status IN ('pending','accepted')),0)::int occupied FROM posts_v2 p JOIN app_users u ON u.id=p.author_id WHERE p.id=$1 AND p.content_state='active' AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.active AND ((b.blocker_id=$2 AND b.blocked_id=p.author_id) OR (b.blocker_id=p.author_id AND b.blocked_id=$2))) ${lock ? 'FOR UPDATE OF p' : ''}`, [id, userId]);
+    const result = await db.query(`SELECT p.*,u.nickname author_nickname,u.avatar_data author_avatar,u.city author_city,COALESCE((SELECT count(*) FROM invitations i WHERE i.post_id=p.id AND i.status IN ('pending','accepted')),0)::int occupied FROM posts_v2 p JOIN app_users u ON u.id=p.author_id WHERE p.id=$1 AND p.content_state='active' AND u.status='active' AND u.account_status='active' AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.active AND ((b.blocker_id=$2 AND b.blocked_id=p.author_id) OR (b.blocker_id=p.author_id AND b.blocked_id=$2))) ${lock ? 'FOR UPDATE OF p' : ''}`, [id, userId]);
     if (!result.rows[0]) throw notFound();
     return result.rows[0];
   }
   async scopedPostAnchor(db, id, userId, lock = false) {
-    const result = await db.query(`SELECT p.*,u.nickname author_nickname,u.avatar_data author_avatar,u.city author_city FROM posts_v2 p JOIN app_users u ON u.id=p.author_id WHERE p.id=$1 AND p.content_state='active' AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.active AND ((b.blocker_id=$2 AND b.blocked_id=p.author_id) OR (b.blocker_id=p.author_id AND b.blocked_id=$2))) ${lock ? 'FOR UPDATE OF p' : ''}`, [id, userId]);
+    const result = await db.query(`SELECT p.*,u.nickname author_nickname,u.avatar_data author_avatar,u.city author_city FROM posts_v2 p JOIN app_users u ON u.id=p.author_id WHERE p.id=$1 AND p.content_state='active' AND u.status='active' AND u.account_status='active' AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.active AND ((b.blocker_id=$2 AND b.blocked_id=p.author_id) OR (b.blocker_id=p.author_id AND b.blocked_id=$2))) ${lock ? 'FOR UPDATE OF p' : ''}`, [id, userId]);
     if (!result.rows[0]) throw notFound();
     return result.rows[0];
   }

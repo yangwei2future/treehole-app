@@ -19,16 +19,22 @@ function SessionProbe() {
       <Text onPress={() => session.acceptAgreement()}>accept</Text>
       <Text onPress={() => session.logout()}>logout</Text>
       <Text onPress={() => session.completeRegistration({ age18: true, accepted: true })}>register</Text>
+      <Text onPress={() => session.requestDeletion('654321')}>delete</Text>
+      <Text onPress={() => session.cancelDeletion('13800000001', '123456')}>recover</Text>
     </>
   );
 }
 
-function createStorage(token = null) {
+function createStorage(token = null, initialRecovery = null) {
   let value = token;
+  let recoveryValue = initialRecovery;
   return {
     getRefreshToken: jest.fn(async () => value),
     setRefreshToken: jest.fn(async (next) => { value = next; }),
     removeRefreshToken: jest.fn(async () => { value = null; }),
+    getRecoveryToken: jest.fn(async () => recoveryValue),
+    setRecoveryToken: jest.fn(async (next) => { recoveryValue = next; }),
+    removeRecoveryToken: jest.fn(async () => { recoveryValue = null; }),
   };
 }
 
@@ -85,6 +91,7 @@ test('login persists only the refresh token, then agreement and logout update au
   await act(async () => fireEvent.press(view.getByText('login')));
   await waitFor(() => expect(view.getByText('阿禾')).toBeTruthy());
   expect(storage.setRefreshToken).toHaveBeenCalledWith('new-refresh');
+  expect(storage.removeRecoveryToken).toHaveBeenCalled();
   expect(view.getByText('agreement-required')).toBeTruthy();
 
   await act(async () => fireEvent.press(view.getByText('accept')));
@@ -94,6 +101,7 @@ test('login persists only the refresh token, then agreement and logout update au
   await act(async () => fireEvent.press(view.getByText('logout')));
   await waitFor(() => expect(view.getByText('anonymous')).toBeTruthy());
   expect(storage.removeRefreshToken).toHaveBeenCalled();
+  expect(storage.removeRecoveryToken).toHaveBeenCalled();
 });
 
 test('invalid or expired bootstrap token is cleared without showing protected data', async () => {
@@ -112,6 +120,69 @@ test('invalid or expired bootstrap token is cleared without showing protected da
   await waitFor(() => expect(view.getByText('anonymous')).toBeTruthy());
   expect(storage.removeRefreshToken).toHaveBeenCalled();
   expect(view.getByText('no-user')).toBeTruthy();
+});
+
+test('enters restricted deletion state and restores the same account with OTP', async () => {
+  const storage = createStorage();
+  const client = {
+    verifyOtp: jest.fn().mockResolvedValue({
+      access_token:'access', refresh_token:'refresh', user:{ id:'9', nickname:'微雨' },
+    }),
+    requestDeletion: jest.fn().mockResolvedValue({ status:'pending_deletion', recovery_ticket:'recover-1', deletion_due_at:'2026-08-14T00:00:00.000Z' }),
+    cancelDeletion: jest.fn().mockResolvedValue({
+      access_token:'new-access', refresh_token:'new-refresh', user:{ id:'9', nickname:'微雨' },
+    }),
+  };
+  const view = await render(<SessionProvider client={client} storage={storage} asyncStorage={asyncStorage}><SessionProbe /></SessionProvider>);
+  await waitFor(() => expect(view.getByText('anonymous')).toBeTruthy());
+  await act(async () => fireEvent.press(view.getByText('login')));
+  await waitFor(() => expect(view.getByText('微雨')).toBeTruthy());
+  await act(async () => fireEvent.press(view.getByText('delete')));
+  await waitFor(() => expect(view.getByText('pending_deletion')).toBeTruthy());
+  expect(storage.setRecoveryToken).toHaveBeenCalledWith('recover-1');
+  expect(storage.removeRefreshToken).toHaveBeenCalled();
+
+  await act(async () => fireEvent.press(view.getByText('recover')));
+  await waitFor(() => expect(view.getByText('authenticated')).toBeTruthy());
+  expect(client.cancelDeletion).toHaveBeenCalledWith('recover-1', '13800000001', '123456', expect.any(String), expect.objectContaining({ idempotencyKey:expect.stringContaining('deletion-cancel:') }));
+  expect(storage.removeRecoveryToken).toHaveBeenCalled();
+  expect(storage.setRefreshToken).toHaveBeenCalledWith('new-refresh');
+});
+
+test('restores only the restricted deletion screen when a recovery ticket exists', async () => {
+  const storage = createStorage('stale-refresh', 'recover-stored');
+  const client = {
+    getDeletionStatus: jest.fn().mockResolvedValue({ status:'pending_deletion', deletion_deadline:'2026-08-14T00:00:00.000Z', recoverable:true }),
+    refresh: jest.fn(),
+  };
+  const view = await render(<SessionProvider client={client} storage={storage} asyncStorage={asyncStorage}><SessionProbe /></SessionProvider>);
+  await waitFor(() => expect(view.getByText('pending_deletion')).toBeTruthy());
+  expect(client.getDeletionStatus).toHaveBeenCalledWith('recover-stored', 'installation-test-1', expect.objectContaining({ signal:expect.anything() }));
+  expect(client.refresh).not.toHaveBeenCalled();
+  expect(view.getByText('no-user')).toBeTruthy();
+});
+
+test('keeps recovery authority on transient status failures and never falls back to refresh', async () => {
+  const storage = createStorage('stale-refresh', 'recover-stored');
+  const client = {
+    getDeletionStatus: jest.fn().mockRejectedValue(Object.assign(new Error('unavailable'), { status:503, code:'SERVICE_UNAVAILABLE' })),
+    refresh: jest.fn(),
+  };
+  const view = await render(<SessionProvider client={client} storage={storage} asyncStorage={asyncStorage}><SessionProbe /></SessionProvider>);
+  await waitFor(() => expect(view.getByText('pending_deletion')).toBeTruthy());
+  expect(storage.removeRecoveryToken).not.toHaveBeenCalled();
+  expect(client.refresh).not.toHaveBeenCalled();
+  expect(view.getByText('no-user')).toBeTruthy();
+});
+
+test('clears an explicitly invalid recovery ticket before continuing anonymous restore', async () => {
+  const storage = createStorage(null, 'invalid-recovery');
+  const client = {
+    getDeletionStatus: jest.fn().mockRejectedValue(Object.assign(new Error('invalid'), { status:401, code:'RECOVERY_TICKET_INVALID' })),
+  };
+  const view = await render(<SessionProvider client={client} storage={storage} asyncStorage={asyncStorage}><SessionProbe /></SessionProvider>);
+  await waitFor(() => expect(view.getByText('anonymous')).toBeTruthy());
+  expect(storage.removeRecoveryToken).toHaveBeenCalled();
 });
 
 test('keeps registration ticket in memory and creates a session only after consent', async () => {

@@ -15,6 +15,10 @@ test('web session adapter keeps refresh tokens in memory and never writes Web St
   expect(await createSessionStorage({ platform: 'web', webStorage, key: 'token' }).getRefreshToken()).toBeNull();
   await storage.removeRefreshToken();
   expect(await storage.getRefreshToken()).toBeNull();
+  await storage.setRecoveryToken('recovery');
+  expect(await storage.getRecoveryToken()).toBe('recovery');
+  await storage.removeRecoveryToken();
+  expect(await storage.getRecoveryToken()).toBeNull();
   expect(webStorage.removeItem).not.toHaveBeenCalled();
 });
 
@@ -32,5 +36,9 @@ test('native session adapter delegates to SecureStore async methods', async () =
   expect(secureStore.setItemAsync).toHaveBeenCalledWith('token', 'next-token', { keychainAccessible: 1 });
   await storage.removeRefreshToken();
   expect(secureStore.deleteItemAsync).toHaveBeenCalledWith('token');
+  await storage.setRecoveryToken('recovery');
+  expect(secureStore.setItemAsync).toHaveBeenCalledWith('quiet-hollow.account-recovery-token', 'recovery', { keychainAccessible: 1 });
+  await storage.removeRecoveryToken();
+  expect(secureStore.deleteItemAsync).toHaveBeenCalledWith('quiet-hollow.account-recovery-token');
 });
 

@@ -15,8 +15,8 @@ if (!databaseUrl) {
   test.after(async () => pool.end());
 
   test('core account migrations are replay-safe and preserve legacy accounts without authenticating system principals', async () => {
-    assert.equal(await migrate(pool), '020_refresh_retry_responses.sql');
-    assert.equal(await migrate(pool), '020_refresh_retry_responses.sql');
+    assert.equal(await migrate(pool), '021_account_lifecycle.sql');
+    assert.equal(await migrate(pool), '021_account_lifecycle.sql');
 
     const result = await pool.query(`
       SELECT
@@ -80,5 +80,25 @@ if (!databaseUrl) {
       'account_security_events',
     ]]);
     assert.deepEqual(undocumented.rows, []);
+  });
+
+  test('021 documents every lifecycle table and column', async () => {
+    const tables=['phone_change_intents','deletion_requests','phone_banlist','admin_deletion_audit','account_outbox_events'];
+    const undocumentedTables=await pool.query(`
+      SELECT c.relname table_name
+        FROM pg_class c
+        JOIN pg_namespace n ON n.oid=c.relnamespace
+       WHERE n.nspname='public' AND c.relname=ANY($1) AND obj_description(c.oid,'pg_class') IS NULL
+       ORDER BY c.relname
+    `,[tables]);
+    const undocumentedColumns=await pool.query(`
+      SELECT table_name,column_name
+        FROM information_schema.columns
+       WHERE table_schema='public' AND table_name=ANY($1)
+         AND col_description((quote_ident(table_schema)||'.'||quote_ident(table_name))::regclass::oid,ordinal_position) IS NULL
+       ORDER BY table_name,column_name
+    `,[tables]);
+    assert.deepEqual(undocumentedTables.rows,[]);
+    assert.deepEqual(undocumentedColumns.rows,[]);
   });
 }

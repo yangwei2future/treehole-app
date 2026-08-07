@@ -17,6 +17,21 @@ const userDto = (row) => ({ id:String(row.id), nickname:row.nickname, bio:row.bi
 function createAccountService({ pool, unitOfWork, config, phoneCrypto, tokenService, otpStore, smsGateway, clock=Date, onSessionRevoked=()=>{} }) {
   const requiredVersion = config.requiredAgreementVersion;
   const replayCipher=responseCipher(config.refreshResponseKey||config.phoneEncryptionKey||config.jwtSecret);
+  async function findCredential(db,phone){
+    let found=null;
+    for(const candidate of phoneCrypto.candidates(phone)){
+      const row=(await db.query(`SELECT pc.account_id,pc.phone_hmac,pc.phone_hmac_key_version,u.status,u.account_status FROM phone_credentials pc JOIN app_users u ON u.id=pc.account_id WHERE pc.phone_hmac_key_version=$1 AND pc.phone_hmac=$2`,[candidate.phoneHmacKeyVersion,candidate.phoneHmac])).rows[0];
+      if(row){
+        if(found&&String(found.account_id)!==String(row.account_id))throw new AppError(409,'PHONE_CREDENTIAL_CONFLICT','手机号凭证正在迁移，请稍后重试');
+        found=row;
+      }
+    }
+    return found;
+  }
+  async function isBanned(db,phone){
+    for(const candidate of phoneCrypto.candidates(phone))if((await db.query('SELECT 1 FROM phone_banlist WHERE phone_hmac_key_version=$1 AND phone_hmac=$2',[candidate.phoneHmacKeyVersion,candidate.phoneHmac])).rows[0])return true;
+    return false;
+  }
 
   async function sessionPayload(db, accountId) {
     const user=(await db.query('SELECT * FROM app_users WHERE id=$1',[accountId])).rows[0];
@@ -25,7 +40,7 @@ function createAccountService({ pool, unitOfWork, config, phoneCrypto, tokenServ
     return { user:userDto(user), required_agreement_version:requiredVersion, accepted_agreement_version:accepted?.agreement_version||null };
   }
 
-  async function issueSession(db, accountId, installationId) {
+  async function issueSession(db, accountId, installationId, notify=true) {
     const state=(await db.query(`UPDATE app_users SET session_version=session_version+1,updated_at=now() WHERE id=$1 AND status='active' AND account_status='active' RETURNING session_version`,[accountId])).rows[0];
     if(!state) throw new AppError(401,'ACCOUNT_UNAVAILABLE','账号不可用');
     await db.query(`UPDATE refresh_sessions SET revoked_at=now(),revocation_reason='new_login' WHERE account_id=$1 AND revoked_at IS NULL`,[accountId]);
@@ -34,7 +49,7 @@ function createAccountService({ pool, unitOfWork, config, phoneCrypto, tokenServ
     await db.query(`INSERT INTO refresh_sessions(account_id,token_hash,session_version,installation_id,rolling_expires_at,absolute_expires_at) VALUES($1,$2,$3,$4,$5,$6)`,[accountId,refresh.tokenHash,state.session_version,installationId,refresh.expiresAt,refresh.absoluteExpiresAt]);
     await db.query(`INSERT INTO account_security_events(account_id,event_type,metadata) VALUES($1,'session.issued',$2)`,[accountId,{session_version:Number(state.session_version)}]);
     const result={ next:'authenticated', access_token:tokenService.access(accountId,state.session_version), refresh_token:refresh.token, expires_in:tokenService.accessTtlSeconds, ...(await sessionPayload(db,accountId)) };
-    setImmediate(()=>onSessionRevoked(String(accountId)));
+    if(notify)setImmediate(()=>onSessionRevoked(String(accountId)));
     return result;
   }
 
@@ -61,7 +76,8 @@ function createAccountService({ pool, unitOfWork, config, phoneCrypto, tokenServ
       const protectedPhone=phoneCrypto.protect(phone);
       if(!await otpStore.verify({ purpose:'login',phoneHmac:protectedPhone.phoneHmac,code })) throw new AppError(422,'OTP_INVALID','验证码不正确或已过期');
       return unitOfWork.withTransaction(async(db)=>{
-        let credential=(await db.query(`SELECT pc.account_id,u.status,u.account_status FROM phone_credentials pc JOIN app_users u ON u.id=pc.account_id WHERE pc.phone_hmac_key_version=$1 AND pc.phone_hmac=$2`,[String(protectedPhone.phoneHmacKeyVersion),protectedPhone.phoneHmac])).rows[0];
+        if(await isBanned(db,phone)) throw new AppError(403,'PHONE_PERMANENTLY_BLOCKED','该手机号无法注册或登录');
+        let credential=await findCredential(db,phone);
         if(!credential){
           const local=protectedPhone.normalized.slice(3);
           const legacy=(await db.query(`SELECT id,status,account_status FROM app_users WHERE phone_hash=$1 AND phone_hash NOT LIKE 'system:%'`,[phoneHash(local)])).rows[0];
@@ -71,6 +87,21 @@ function createAccountService({ pool, unitOfWork, config, phoneCrypto, tokenServ
           }
         }
         if(credential) {
+          if(credential.phone_hmac_key_version!==String(protectedPhone.phoneHmacKeyVersion)){
+            await db.query(`UPDATE phone_credentials SET phone_hmac=$2,phone_hmac_key_version=$3,phone_ciphertext=$4,cipher_key_version=$5,changed_at=now() WHERE account_id=$1`,[credential.account_id,protectedPhone.phoneHmac,String(protectedPhone.phoneHmacKeyVersion),protectedPhone.phoneCiphertext,String(protectedPhone.cipherKeyVersion)]);
+          }
+          if(credential.status==='pending_deletion'){
+            const deletion=(await db.query(`SELECT * FROM deletion_requests WHERE account_id=$1 AND state='scheduled' AND recovery_expires_at>now() FOR UPDATE`,[credential.account_id])).rows[0];
+            if(!deletion)throw new AppError(401,'ACCOUNT_UNAVAILABLE','账号不可用');
+            let ticket;
+            if(deletion.recovery_installation_id===installationId&&deletion.recovery_ticket_ciphertext){
+              ticket=replayCipher.decrypt(deletion.recovery_ticket_ciphertext);
+            }else{
+              ticket=crypto.randomBytes(48).toString('base64url');
+              await db.query(`UPDATE deletion_requests SET recovery_ticket_hash=$2,recovery_ticket_ciphertext=$3,recovery_installation_id=$4 WHERE id=$1`,[deletion.id,hashOpaque(ticket),replayCipher.encrypt(ticket),installationId]);
+            }
+            return {next:'pending_deletion',status:'pending_deletion',recovery_ticket:ticket,deletion_deadline:deletion.execute_after};
+          }
           if(credential.status!=='active'||credential.account_status!=='active') throw new AppError(401,'ACCOUNT_UNAVAILABLE','账号不可用');
           return issueSession(db,credential.account_id,installationId);
         }
@@ -95,8 +126,10 @@ function createAccountService({ pool, unitOfWork, config, phoneCrypto, tokenServ
           return replayCipher.decrypt(intent.encrypted_response);
         }
         if(intent.installation_id!==installationId) throw new AppError(422,'REGISTRATION_TICKET_INVALID','注册凭证无效或已过期');
-        const duplicate=(await db.query(`SELECT 1 FROM phone_credentials WHERE phone_hmac_key_version=$1 AND phone_hmac=$2`,[intent.phone_hmac_key_version,intent.phone_hmac])).rows[0];
+        const intentPhone=phoneCrypto.decrypt(intent.phone_ciphertext);
+        const duplicate=await findCredential(db,intentPhone);
         if(duplicate) throw new AppError(409,'PHONE_ALREADY_REGISTERED','该手机号已经注册，请重新登录');
+        if(await isBanned(db,intentPhone)) throw new AppError(403,'PHONE_PERMANENTLY_BLOCKED','该手机号无法注册或登录');
         const user=(await db.query(`INSERT INTO app_users(phone_hash,nickname,city,city_checked_at) VALUES($1,$2,$3,now()) RETURNING id`,[`credential:${crypto.randomUUID()}`,generateNickname(),city])).rows[0];
         await db.query(`INSERT INTO phone_credentials(account_id,phone_hmac,phone_hmac_key_version,phone_ciphertext,cipher_key_version) VALUES($1,$2,$3,$4,$5)`,[user.id,intent.phone_hmac,intent.phone_hmac_key_version,intent.phone_ciphertext,intent.cipher_key_version]);
         await db.query(`INSERT INTO coin_ledger_v2(user_id,event_type,event_key,amount,wallet_type) VALUES($1,'signup','receive:initial',15,'receive'),($1,'signup','publish:initial',15,'publish')`,[user.id]);
@@ -144,6 +177,8 @@ function createAccountService({ pool, unitOfWork, config, phoneCrypto, tokenServ
       setImmediate(()=>onSessionRevoked(String(accountId)));
       return { logged_out:true };
     },
+    async issueSessionInTransaction(db,accountId,installationId){return issueSession(db,accountId,installationId,false);},
+    async issueSessionForAccount(accountId,installationId){return unitOfWork.withTransaction((db)=>issueSession(db,accountId,installationId));},
   };
 }
 

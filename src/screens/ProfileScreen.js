@@ -42,7 +42,9 @@ export default function ProfileScreen({ navigation }) {
       </Section>
       <Section title="帮助与安全">
         <Button title="安全中心与社区边界" variant="secondary" onPress={() => navigation.navigate('SafetyCenter')} />
-        <Button title="退出当前设备" variant="danger" onPress={logout} />
+        <Button title="更换手机号" variant="secondary" onPress={() => navigation.navigate('PhoneChange')} />
+        <Button title="注销账号" variant="danger" onPress={() => navigation.navigate('AccountDeletion')} />
+        <Button title="退出账号" variant="danger" onPress={() => logout()} />
       </Section>
     </Screen>
   );

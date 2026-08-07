@@ -13,14 +13,22 @@ function keyBuffer(value, purpose) {
   return crypto.createHash('sha256').update(String(value)).digest();
 }
 
-function createPhoneCrypto({ hmacKey, encryptionKey, hmacKeyVersion = 1, cipherKeyVersion = 1 }) {
-  const hmacSecret = keyBuffer(hmacKey, 'phone HMAC');
+function createPhoneCrypto({ hmacKey, hmacKeys = {}, encryptionKey, hmacKeyVersion = 1, cipherKeyVersion = 1 }) {
+  const currentVersion=String(hmacKeyVersion);
+  const readableKeys={...hmacKeys,[currentVersion]:hmacKey};
+  const hmacSecrets=new Map(Object.entries(readableKeys).map(([version,key])=>[String(version),keyBuffer(key,`phone HMAC ${version}`)]));
   const cipherSecret = keyBuffer(encryptionKey, 'phone encryption');
+  const candidates=(phone)=>{
+    const normalized=normalizePhone(phone);
+    return [...hmacSecrets.entries()].map(([version,secret])=>({phoneHmacKeyVersion:version,phoneHmac:crypto.createHmac('sha256',secret).update(normalized).digest('hex')}));
+  };
   return {
     normalize: normalizePhone,
+    candidates,
+    matches(phone,version,hmac){return candidates(phone).some((item)=>item.phoneHmacKeyVersion===String(version)&&item.phoneHmac===hmac);},
     protect(phone) {
       const normalized = normalizePhone(phone);
-      const phoneHmac = crypto.createHmac('sha256', hmacSecret).update(normalized).digest('hex');
+      const phoneHmac = crypto.createHmac('sha256', hmacSecrets.get(currentVersion)).update(normalized).digest('hex');
       const iv = crypto.randomBytes(12);
       const cipher = crypto.createCipheriv('aes-256-gcm', cipherSecret, iv);
       const encrypted = Buffer.concat([cipher.update(normalized, 'utf8'), cipher.final()]);
@@ -28,7 +36,7 @@ function createPhoneCrypto({ hmacKey, encryptionKey, hmacKeyVersion = 1, cipherK
       return {
         normalized,
         phoneHmac,
-        phoneHmacKeyVersion:hmacKeyVersion,
+        phoneHmacKeyVersion:currentVersion,
         phoneCiphertext:Buffer.concat([iv, tag, encrypted]).toString('base64'),
         cipherKeyVersion,
       };

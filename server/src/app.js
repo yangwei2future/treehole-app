@@ -17,11 +17,15 @@ const { createTokenService } = require('./account/tokenService');
 const { RedisOtpStore, MemoryOtpStore } = require('./account/otpStore');
 const { DevelopmentSmsGateway } = require('./account/smsGateway');
 const { createAccountService } = require('./account/accountService');
+const { createAccountLifecycleService } = require('./account/accountLifecycleService');
+const { createDeletionLedger } = require('./deletion/deletionLedger');
+const { createDeletionWorker } = require('./deletion/deletionWorker');
+const { createAdminDeletionRouter } = require('./deletion/adminDeletionRouter');
 const { AppError } = require('./errors');
 
 const route = (handler) => (req, res, next) => Promise.resolve(handler(req, res)).catch(next);
 const ok = (res, data, status = 200) => res.status(status).json({ code: 0, data });
-const REQUIRED_SCHEMA_VERSION = '020_refresh_retry_responses.sql';
+const REQUIRED_SCHEMA_VERSION = '021_account_lifecycle.sql';
 
 function createApp(deps) {
   const { pool, config } = deps;
@@ -34,7 +38,7 @@ function createApp(deps) {
   const developmentOtp = deps.developmentOtp || (config.demoMode ? createDevelopmentOtp({ clock:deps.clock }) : null);
   const services = deps.services || createServices({ pool, unitOfWork, repos, config, clock: deps.clock, avatarStore, messageImageStore, developmentOtp });
   const pushNotifications = deps.pushNotifications || createPushNotifications({ pool, accessToken:config.expoAccessToken });
-  const phoneCrypto=deps.phoneCrypto||createPhoneCrypto({ hmacKey:config.phoneHmacKey||`${config.jwtSecret}:phone-hmac`,encryptionKey:config.phoneEncryptionKey||`${config.jwtSecret}:phone-encryption`,hmacKeyVersion:config.phoneHmacKeyVersion||'1',cipherKeyVersion:config.phoneCipherKeyVersion||'1' });
+  const phoneCrypto=deps.phoneCrypto||createPhoneCrypto({ hmacKey:config.phoneHmacKey||`${config.jwtSecret}:phone-hmac`,hmacKeys:config.phoneHmacReadKeys||{},encryptionKey:config.phoneEncryptionKey||`${config.jwtSecret}:phone-encryption`,hmacKeyVersion:config.phoneHmacKeyVersion||'1',cipherKeyVersion:config.phoneCipherKeyVersion||'1' });
   const tokenService=deps.tokenService||createTokenService(config,deps.clock);
   const otpStore=deps.otpStore||(deps.redisClient?new RedisOtpStore({client:deps.redisClient,secret:config.otpHmacKey,clock:deps.clock}):new MemoryOtpStore({secret:config.otpHmacKey,clock:deps.clock}));
   const useDevelopmentSms=config.developmentSmsGateway!==false;
@@ -48,6 +52,13 @@ function createApp(deps) {
     io.in(room).disconnectSockets(true);
   }});
   const auth = authenticate({ jwtSecret: config.jwtSecret, pool, tokenService, allowLegacyJwt:config.allowLegacyJwt });
+  const revokeSession=(accountId)=>{
+    const io=app?.locals?.io;if(!io)return;const room='account:'+accountId;
+    io.to(room).emit('session:revoked',{code:'SESSION_REVOKED'});io.in(room).disconnectSockets(true);
+  };
+  const deletionLedger=deps.deletionLedger||createDeletionLedger({...config,nodeEnv:config.nodeEnv||'test',deletionLedgerMode:config.deletionLedgerMode||'local',deletionLedgerFile:config.deletionLedgerFile||path.join(__dirname,'..','storage','deletion-ledger.jsonl'),deletionLedgerSigningKey:config.deletionLedgerSigningKey||(String(config.jwtSecret||'test')+':deletion-ledger')},{fetchImpl:deps.fetchImpl});
+  const deletionWorker=deps.deletionWorker||createDeletionWorker({pool,unitOfWork,ledger:deletionLedger,avatarStore,onSessionRevoked:revokeSession});
+  const accountLifecycleService=deps.accountLifecycleService||createAccountLifecycleService({pool,unitOfWork,phoneCrypto,otpStore,smsGateway,accountService,responseEncryptionKey:config.refreshResponseKey||config.phoneEncryptionKey||config.jwtSecret,clock:deps.clock,onSessionRevoked:revokeSession});
   const productAccess = [auth, requireCurrentAgreement({ pool })];
   const operationLimit = (operation, limit = 30) => createRateLimiter({ limit, key: (req) => `${req.userId}:${operation}` });
   const loginLimit = createRateLimiter({ limit: 8, key: (req) => req.ip });
@@ -65,6 +76,8 @@ function createApp(deps) {
   app.locals.pushNotifications = pushNotifications;
   app.locals.accountService=accountService;
   app.locals.tokenService=tokenService;
+  app.locals.deletionWorker=deletionWorker;
+  app.locals.accountLifecycleService=accountLifecycleService;
   app.set('trust proxy', config.trustProxy ? 1 : false);
   app.disable('x-powered-by');
   app.use(requestContext, cors(config.allowedOrigins));
@@ -97,6 +110,7 @@ function createApp(deps) {
     return ok(res, message, 201);
   }));
   app.use(express.json({ limit: '32kb' }));
+  app.use('/api/admin/account-deletions', createAdminDeletionRouter({pool,config,deletionWorker}));
   app.use('/api/admin', createAdminRouter({
     pool,
     config,
@@ -117,6 +131,16 @@ function createApp(deps) {
   app.post('/api/auth/register/complete', loginLimit, route(async(req,res)=>ok(res,await accountService.completeRegistration(req.body,requireIdempotencyKey(req),await resolveCityFromRequest(req,config)),201)));
   app.post('/api/auth/refresh', loginLimit, route(async(req,res)=>ok(res,await accountService.refresh(req.body))));
   app.post('/api/auth/logout', auth, route(async(req,res)=>ok(res,await accountService.logout(req.userId))));
+  const lifecycleAuth=(req,_res,next)=>{try{const value=req.get('Authorization')||'';if(!value.startsWith('Bearer '))throw new Error('missing');const token=tokenService.verifyAccess(value.slice(7));req.userId=String(token.sub);req.sessionVersion=Number(token.session_version);return next();}catch(_error){return next(new AppError(401,'UNAUTHENTICATED','登录状态已失效，请重新登录'));}};
+  app.post('/api/account/phone-change/current/request',auth,route(async(req,res)=>ok(res,await accountLifecycleService.requestCurrentPhoneOtp(req.userId,req.body,{ip:req.ip}))));
+  app.post('/api/account/phone-change/current/verify',auth,route(async(req,res)=>ok(res,await accountLifecycleService.verifyCurrentPhoneOtp(req.userId,req.body))));
+  app.post('/api/account/phone-change/new/request',auth,route(async(req,res)=>ok(res,await accountLifecycleService.requestNewPhoneOtp(req.body,{ip:req.ip},req.userId))));
+  app.post('/api/account/phone-change/complete',lifecycleAuth,route(async(req,res)=>ok(res,await accountLifecycleService.completePhoneChange(req.body,requireIdempotencyKey(req),req.userId,req.sessionVersion))));
+  app.post('/api/account/deletion/otp/request',auth,route(async(req,res)=>ok(res,await accountLifecycleService.requestDeletionOtp(req.userId,req.body,{ip:req.ip}))));
+  app.post('/api/account/deletion/request',lifecycleAuth,route(async(req,res)=>ok(res,await accountLifecycleService.requestDeletion(req.userId,req.body,requireIdempotencyKey(req),req.sessionVersion))));
+  app.get('/api/account/status',route(async(req,res)=>{const value=req.get('Authorization')||'';if(!value.startsWith('Bearer '))throw new AppError(401,'RECOVERY_TICKET_INVALID','恢复凭证无效或已过期');return ok(res,await accountLifecycleService.status(value.slice(7),req.query.installation_id));}));
+  app.post('/api/account/deletion/recovery/otp/request',route(async(req,res)=>ok(res,await accountLifecycleService.requestRecoveryOtp(req.body,{ip:req.ip}))));
+  app.post('/api/account/deletion/cancel',route(async(req,res)=>ok(res,await accountLifecycleService.cancelDeletion(req.body,requireIdempotencyKey(req)))));
   app.get('/api/session', auth, route(async (req, res) => ok(res, await services.session(req.userId))));
   app.post('/api/session/city', auth, cityRefreshLimit, route(async (req, res) => {
     const due = await services.claimCityRefresh(req.userId);

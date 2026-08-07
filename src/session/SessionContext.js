@@ -1,7 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState } from 'react-native';
-import { configureHttp, pushApi, sessionApi } from '../services/api';
+import { accountApi, configureHttp, pushApi, sessionApi } from '../services/api';
 import { createIdempotencyKey } from '../services/idempotency';
 import { disconnectRealtime, setRealtimeSessionHandlers } from '../services/realtime';
 import { getInstallationId } from './installation';
@@ -29,6 +29,11 @@ const defaultClient = {
   getSession: async (_token, { signal } = {}) => sessionApi.getSession(signal),
   refreshCity: async (_token, { signal } = {}) => sessionApi.refreshCity(signal),
   acceptAgreement: async (_token, version, options) => sessionApi.acceptAgreement(version, options),
+  getDeletionStatus: async (ticket, installationId, options) => accountApi.getDeletionStatus(ticket, installationId, options),
+  requestRecoveryCode: async (ticket, phone, installationId) => accountApi.requestRecoveryCode(ticket, phone, installationId),
+  cancelDeletion: async (ticket, phone, code, installationId, options) => accountApi.cancelDeletion(ticket, phone, code, installationId, options),
+  requestDeletionCode: async (installationId) => accountApi.requestDeletionCode(installationId),
+  requestDeletion: async (code, installationId, options) => accountApi.requestDeletion(code, installationId, options),
 };
 
 function normalizeSession(payload, fallbackToken = null) {
@@ -77,11 +82,22 @@ const anonymousState = (notice = null) => ({
   requiredAgreementVersion: null, acceptedAgreementVersion: null, error: null, notice,
 });
 
+const pendingDeletionState = (payload, ticket) => ({
+  status: 'pending_deletion', token: null, refreshToken: null, user: null,
+  registrationTicket: null, recoveryTicket: ticket,
+  deletionDueAt: payload?.deletionDueAt || payload?.deletion_due_at || payload?.deletionDeadline || payload?.deletion_deadline || payload?.scheduledFor || payload?.scheduled_for || null,
+  maskedPhone: payload?.maskedPhone || payload?.masked_phone || null,
+  deletionRecoverable: payload?.recoverable !== false && payload?.status !== 'executing',
+  requiredAgreementVersion: null, acceptedAgreementVersion: null, error: null, notice: null,
+});
+
 export function SessionProvider({ children, client = defaultClient, storage = sessionStorage, asyncStorage = AsyncStorage }) {
   const [state, setState] = useState({ ...anonymousState(), status: 'restoring' });
   const stateRef = useRef(state);
   const refreshFlightRef = useRef(null);
   const registrationRequestIdRef = useRef(null);
+  const deletionRequestIdRef = useRef(null);
+  const recoveryRequestIdRef = useRef(null);
   stateRef.current = state;
 
   const becomeAnonymous = useCallback(async (notice = null) => {
@@ -94,9 +110,20 @@ export function SessionProvider({ children, client = defaultClient, storage = se
   const applySession = useCallback(async (payload) => {
     const session = normalizeSession(payload);
     if (!session.token || !session.refreshToken || !session.user) throw new Error('INVALID_SESSION_RESPONSE');
+    await storage.removeRecoveryToken?.();
     await storage.setRefreshToken(session.refreshToken);
     setState({ status: 'authenticated', registrationTicket: null, error: null, notice: null, ...session });
     return session;
+  }, [storage]);
+
+  const enterPendingDeletion = useCallback(async (payload) => {
+    const value = payload?.data && payload.code === 0 ? payload.data : payload;
+    const ticket = value?.recoveryTicket || value?.recovery_ticket;
+    if (!ticket) throw new Error('INVALID_RECOVERY_RESPONSE');
+    disconnectRealtime();
+    await Promise.all([storage.removeRefreshToken(), storage.setRecoveryToken?.(ticket)]);
+    setState(pendingDeletionState(value, ticket));
+    return value;
   }, [storage]);
 
   const refreshAccessToken = useCallback(async (refreshToken, signal) => {
@@ -145,6 +172,23 @@ export function SessionProvider({ children, client = defaultClient, storage = se
     const controller = new AbortController();
     (async () => {
       try {
+        const recoveryTicket = await storage.getRecoveryToken?.();
+        if (recoveryTicket) {
+          try {
+            const installationId=await getInstallationId(asyncStorage);
+            const pending = await client.getDeletionStatus(recoveryTicket, installationId, { signal:controller.signal });
+            setState(pendingDeletionState(pending, recoveryTicket));
+            return;
+          } catch (error) {
+            if (error?.name === 'AbortError') throw error;
+            if (error?.status === 401 || error?.code === 'RECOVERY_TICKET_INVALID') {
+              await storage.removeRecoveryToken?.();
+            } else {
+              setState({ ...pendingDeletionState({}, recoveryTicket), recoveryStatusUnavailable:true });
+              return;
+            }
+          }
+        }
         const refreshToken = await storage.getRefreshToken();
         if (!refreshToken) return setState(anonymousState());
         await refreshAccessToken(refreshToken, controller.signal);
@@ -161,6 +205,7 @@ export function SessionProvider({ children, client = defaultClient, storage = se
     const credentials = typeof credentialsOrPhone === 'object' ? credentialsOrPhone : { phone: credentialsOrPhone, code: maybeCode };
     const installationId = await getInstallationId(asyncStorage);
     const result = await client.verifyOtp({ ...credentials, installationId });
+    if (result?.next === 'pending_deletion' || result?.status === 'pending_deletion') return enterPendingDeletion(result);
     if (result?.next === 'registration') {
       if (!result.registrationTicket && !result.registration_ticket) throw new Error('INVALID_REGISTRATION_RESPONSE');
       registrationRequestIdRef.current = createIdempotencyKey('register');
@@ -168,7 +213,37 @@ export function SessionProvider({ children, client = defaultClient, storage = se
       return result;
     }
     return applySession(result);
-  }, [applySession, asyncStorage, client]);
+  }, [applySession, asyncStorage, client, enterPendingDeletion]);
+
+  const requestDeletionCode = useCallback(async () => client.requestDeletionCode(await getInstallationId(asyncStorage)), [asyncStorage, client]);
+
+  const requestDeletion = useCallback(async (code) => {
+    if (!deletionRequestIdRef.current) deletionRequestIdRef.current = createIdempotencyKey('account-deletion');
+    const result = await client.requestDeletion(code, await getInstallationId(asyncStorage), { idempotencyKey:deletionRequestIdRef.current });
+    const pending = await enterPendingDeletion(result);
+    deletionRequestIdRef.current = null;
+    return pending;
+  }, [asyncStorage, client, enterPendingDeletion]);
+
+  const requestRecoveryCode = useCallback(async (phone) => {
+    const ticket = stateRef.current.recoveryTicket;
+    if (!ticket) throw new Error('RECOVERY_TICKET_MISSING');
+    return client.requestRecoveryCode(ticket, phone, await getInstallationId(asyncStorage));
+  }, [asyncStorage, client]);
+
+  const cancelDeletion = useCallback(async (phone, code) => {
+    const ticket = stateRef.current.recoveryTicket;
+    if (!ticket) throw new Error('RECOVERY_TICKET_MISSING');
+    if (!recoveryRequestIdRef.current) recoveryRequestIdRef.current = createIdempotencyKey('deletion-cancel');
+    const result = await client.cancelDeletion(ticket, phone, code, await getInstallationId(asyncStorage), { idempotencyKey:recoveryRequestIdRef.current });
+    await storage.removeRecoveryToken?.();
+    recoveryRequestIdRef.current = null;
+    if (result?.requiresLogin || result?.requires_login) {
+      setState(anonymousState('账号已恢复，请使用原手机号重新登录。'));
+      return result;
+    }
+    return applySession(result);
+  }, [applySession, asyncStorage, client, storage]);
 
   const completeRegistration = useCallback(async ({ age18, accepted }) => {
     if (!age18 || !accepted || !stateRef.current.registrationTicket) throw new Error('REGISTRATION_CONFIRMATION_REQUIRED');
@@ -225,7 +300,7 @@ export function SessionProvider({ children, client = defaultClient, storage = se
     return result;
   }, [asyncStorage, client]);
 
-  const logout = useCallback(async () => {
+  const logout = useCallback(async (notice = null) => {
     disconnectRealtime();
     const userId = stateRef.current.user?.id;
     try {
@@ -237,10 +312,10 @@ export function SessionProvider({ children, client = defaultClient, storage = se
       if (stateRef.current.token && typeof client.logout === 'function') {
         try { await client.logout(stateRef.current.token); } catch (_error) { /* local logout must still complete */ }
       }
-      await Promise.all([storage.removeRefreshToken(), clearUserScopedCache(asyncStorage, userId)]);
+      await Promise.all([storage.removeRefreshToken(), storage.removeRecoveryToken?.(), clearUserScopedCache(asyncStorage, userId)]);
     } finally {
       if (typeof window !== 'undefined' && window.history?.replaceState) window.history.replaceState({}, '', '/login');
-      setState(anonymousState());
+      setState(anonymousState(notice));
     }
   }, [asyncStorage, client, storage]);
 
@@ -250,7 +325,8 @@ export function SessionProvider({ children, client = defaultClient, storage = se
     isAuthenticated: state.status === 'authenticated',
     needsAgreement: state.status === 'authenticated' && hasPendingAgreement(state.requiredAgreementVersion, state.acceptedAgreementVersion),
     login, requestLoginCode, completeRegistration, logout, acceptAgreement, refreshSession, refreshCity, updateUser,
-  }), [acceptAgreement, completeRegistration, login, logout, refreshCity, refreshSession, requestLoginCode, state, updateUser]);
+    requestDeletionCode, requestDeletion, requestRecoveryCode, cancelDeletion,
+  }), [acceptAgreement, cancelDeletion, completeRegistration, login, logout, refreshCity, refreshSession, requestDeletion, requestDeletionCode, requestLoginCode, requestRecoveryCode, state, updateUser]);
 
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
 }

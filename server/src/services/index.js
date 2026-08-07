@@ -84,6 +84,7 @@ function createServices({ pool, unitOfWork, repos, config, clock = Date, avatarS
          FROM conversations_v2 c
          JOIN conversation_members reporter ON reporter.conversation_id=c.id AND reporter.user_id=$1
          JOIN conversation_members helper ON helper.conversation_id=c.id AND helper.user_id=$2
+        WHERE c.permanently_read_only=false
         ORDER BY c.id
         LIMIT 1`,
       [userId,assistant.id],
@@ -96,7 +97,7 @@ function createServices({ pool, unitOfWork, repos, config, clock = Date, avatarS
          VALUES($1,$2,$3,'举报回执','accepted',now()) RETURNING id`,
         [post.id,userId,assistant.id],
       )).rows[0];
-      conversation = (await db.query('INSERT INTO conversations_v2(invitation_id,permanently_read_only) VALUES($1,true) RETURNING id', [invitation.id])).rows[0];
+      conversation = (await db.query('INSERT INTO conversations_v2(invitation_id,permanently_read_only) VALUES($1,false) RETURNING id', [invitation.id])).rows[0];
       await db.query('INSERT INTO conversation_members(conversation_id,user_id) VALUES($1,$2),($1,$3)', [conversation.id,userId,assistant.id]);
     }
     const message = (await db.query(
@@ -104,7 +105,7 @@ function createServices({ pool, unitOfWork, repos, config, clock = Date, avatarS
        VALUES($1,$2,$3) RETURNING id,sender_id,body,message_type,media_url,created_at`,
       [conversation.id,assistant.id,reportAcknowledgement(targetNickname)],
     )).rows[0];
-    await db.query('UPDATE conversations_v2 SET last_message_at=$2 WHERE id=$1', [conversation.id,message.created_at]);
+    await db.query('UPDATE conversations_v2 SET last_message_at=$2,permanently_read_only=true WHERE id=$1', [conversation.id,message.created_at]);
     return { conversation_id:String(conversation.id), message:messageDto(message) };
   }
 
@@ -169,7 +170,7 @@ function createServices({ pool, unitOfWork, repos, config, clock = Date, avatarS
         if (!decoded.at || !/^\d+$/.test(String(decoded.id || ''))) throw validation({ cursor:['游标无效'] });
         params.push(decoded.at,decoded.id);where.push(`(p.created_at,p.id)<($${params.length-1},$${params.length})`);
       }
-      const result=await pool.query(`SELECT p.*,${rankSql} rank,COALESCE((SELECT count(*) FROM invitations i WHERE i.post_id=p.id AND i.status IN('pending','accepted')),0)::int occupied FROM posts_v2 p WHERE ${where.join(' AND ')} ORDER BY ${orderSql} LIMIT $2`,params);
+      const result=await pool.query(`SELECT p.*,${rankSql} rank,COALESCE((SELECT count(*) FROM invitations i WHERE i.post_id=p.id AND i.status IN('pending','accepted')),0)::int occupied FROM posts_v2 p JOIN app_users author ON author.id=p.author_id WHERE author.status='active' AND author.account_status='active' AND ${where.join(' AND ')} ORDER BY ${orderSql} LIMIT $2`,params);
       const more=result.rows.length>take, rows=result.rows.slice(0,take), last=rows.at(-1);
       return {items:rows.map((row)=>blindPostDto(row,userId)),seed,next_cursor:more?encodeCursor(random?{rank:last.rank,id:String(last.id)}:{at:iso(last.created_at),id:String(last.id)}):null};
     },
