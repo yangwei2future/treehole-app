@@ -1,10 +1,12 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Alert } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Keyboard, Modal, Pressable, StyleSheet, View } from 'react-native';
 import { AppHeader, AppText, Button, Card, Chip, Notice, Row, Screen, TextField } from '../components';
 import { useSession } from '../session/SessionContext';
 import { coinsApi, postsApi } from '../services/api';
 import { clearDraft, composeDraftKey, loadDraft, saveDraft } from '../features/shared/draftStore';
 import { inspectContent, validateText } from '../features/shared/contentGuard';
+import { colors, radii, shadows, spacing } from '../theme';
 
 const TOPICS = [{ value: 'relationship', label: '关系' }, { value: 'work', label: '工作' }, { value: 'family', label: '家庭' }, { value: 'emotion', label: '情绪' }, { value: 'other', label: '其他' }];
 const PREFERENCES = [{ value: 'listen', label: '只想被听见' }, { value: 'advice', label: '希望得到建议' }, { value: 'either', label: '都可以' }];
@@ -19,7 +21,10 @@ export default function ComposeScreen({ navigation }) {
   const [balance, setBalance] = useState(null);
   const [restored, setRestored] = useState(false);
   const [pending, setPending] = useState(false);
+  const [leaving, setLeaving] = useState(false);
+  const [leaveAction, setLeaveAction] = useState(null);
   const [error, setError] = useState('');
+  const allowLeave = useRef(false);
   const guard = useMemo(() => inspectContent(text), [text]);
   const cost = 1;
 
@@ -39,14 +44,43 @@ export default function ComposeScreen({ navigation }) {
   }, [key, topic, responsePreference, text, slots]);
 
   useEffect(() => navigation.addListener('beforeRemove', (event) => {
-    if (!text.trim() || pending) return;
+    if (allowLeave.current || !text.trim() || pending) return;
     event.preventDefault();
-    Alert.alert('保留这份草稿？', '普通返回会自动保留。只有选择放弃才会清除。', [
-      { text: '继续编辑', style: 'cancel' },
-      { text: '保存并返回', onPress: () => navigation.dispatch(event.data.action) },
-      { text: '放弃', style: 'destructive', onPress: async () => { await clearDraft(key); setText(''); navigation.dispatch(event.data.action); } },
-    ]);
+    Keyboard.dismiss();
+    setLeaveAction(event.data.action);
   }), [navigation, text, pending, key]);
+
+  const closeLeavePrompt = () => { if (!leaving) setLeaveAction(null); };
+  const finishLeaving = (action) => {
+    allowLeave.current = true;
+    setLeaveAction(null);
+    navigation.dispatch(action);
+  };
+  const saveAndLeave = async () => {
+    if (!leaveAction || leaving) return;
+    const action = leaveAction;
+    setLeaving(true); setError('');
+    try {
+      await saveDraft(key, { topic, responsePreference, text, slots });
+      finishLeaving(action);
+    } catch (_nextError) {
+      setLeaveAction(null);
+      setError('草稿暂时没有保存，请再试一次。');
+    } finally { setLeaving(false); }
+  };
+  const discardAndLeave = async () => {
+    if (!leaveAction || leaving) return;
+    const action = leaveAction;
+    setLeaving(true); setError('');
+    try {
+      await clearDraft(key);
+      setText('');
+      finishLeaving(action);
+    } catch (_nextError) {
+      setLeaveAction(null);
+      setError('草稿暂时没有清除，请再试一次。');
+    } finally { setLeaving(false); }
+  };
 
   const submit = async () => {
     const validation = validateText(text);
@@ -81,6 +115,45 @@ export default function ComposeScreen({ navigation }) {
         <AppText>本次投递消耗 1 枚</AppText>
       </Card>
       <Button title="消耗 1 枚投递币，确认投递" onPress={submit} pending={pending} disabled={pending || !guard.valid} />
+      <Modal transparent visible={Boolean(leaveAction)} animationType="fade" statusBarTranslucent onRequestClose={closeLeavePrompt}>
+        <View style={styles.modalRoot} accessibilityViewIsModal>
+          <Pressable accessibilityLabel="继续编辑" style={styles.modalBackdrop} onPress={closeLeavePrompt} disabled={leaving} />
+          <View style={styles.draftSheet}>
+            <View style={styles.sheetHandle} />
+            <View style={styles.draftIcon}>
+              <Ionicons name="document-text-outline" size={25} color={colors.primary} />
+            </View>
+            <AppText variant="heading" style={styles.draftTitle}>先把这段话留在这里？</AppText>
+            <AppText color="inkMuted" style={styles.draftDescription}>保存后，下次回来可以接着写。</AppText>
+            <Button title="保存草稿并退出" onPress={saveAndLeave} pending={leaving} disabled={leaving} style={styles.primaryAction} />
+            <Button title="继续写" variant="secondary" onPress={closeLeavePrompt} disabled={leaving} style={styles.secondaryAction} />
+            <Pressable accessibilityRole="button" accessibilityLabel="不保存并退出" onPress={discardAndLeave} disabled={leaving} style={styles.discardAction}>
+              <AppText variant="label" color="inkMuted">不保存，直接退出</AppText>
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
     </Screen>
   );
 }
+
+const styles = StyleSheet.create({
+  modalRoot: { flex:1, justifyContent:'flex-end' },
+  modalBackdrop: { ...StyleSheet.absoluteFillObject, backgroundColor:'rgba(37, 34, 43, 0.28)' },
+  draftSheet: {
+    backgroundColor:colors.surface,
+    borderTopLeftRadius:28,
+    borderTopRightRadius:28,
+    paddingBottom:spacing.xxxl,
+    paddingHorizontal:spacing.xxl,
+    paddingTop:spacing.sm,
+    ...shadows.floating,
+  },
+  sheetHandle: { alignSelf:'center', backgroundColor:colors.border, borderRadius:radii.full, height:4, marginBottom:spacing.xl, width:40 },
+  draftIcon: { alignItems:'center', alignSelf:'center', backgroundColor:colors.primarySoft, borderRadius:radii.full, height:52, justifyContent:'center', width:52 },
+  draftTitle: { marginTop:spacing.lg, textAlign:'center' },
+  draftDescription: { marginTop:spacing.xs, textAlign:'center' },
+  primaryAction: { marginTop:spacing.xxl },
+  secondaryAction: { marginTop:spacing.md },
+  discardAction: { alignItems:'center', justifyContent:'center', minHeight:48, marginTop:spacing.xs },
+});

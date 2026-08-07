@@ -15,8 +15,8 @@ if (!databaseUrl) {
   test.after(async () => pool.end());
 
   test('core account migrations are replay-safe and preserve legacy accounts without authenticating system principals', async () => {
-    assert.equal(await migrate(pool), '021_account_lifecycle.sql');
-    assert.equal(await migrate(pool), '021_account_lifecycle.sql');
+    assert.equal(await migrate(pool), '022_conversation_member_deletion.sql');
+    assert.equal(await migrate(pool), '022_conversation_member_deletion.sql');
 
     const result = await pool.query(`
       SELECT

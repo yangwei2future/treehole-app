@@ -10,7 +10,8 @@ import { sessionStorage } from './storage';
 const SessionContext = createContext(null);
 const AGREEMENT_CACHE_KEY = 'quiet-hollow.agreement-version';
 const PUSH_TOKEN_KEY = 'quiet-hollow.expo-push-token';
-const REQUIRED_AGREEMENT_VERSION = process.env.EXPO_PUBLIC_AGREEMENT_VERSION || '2026-08-04';
+const normalizeAgreementVersion = (value) => value == null ? null : String(value).trim();
+const REQUIRED_AGREEMENT_VERSION = normalizeAgreementVersion(process.env.EXPO_PUBLIC_AGREEMENT_VERSION || '2026-08-04');
 const USER_SCOPED_PREFIXES = ['quiet-hollow.compose.', 'quiet-hollow.invitation.', '@quiet-hollow/draft/'];
 
 const defaultClient = {
@@ -42,8 +43,8 @@ function normalizeSession(payload, fallbackToken = null) {
     token: value?.accessToken || value?.access_token || value?.token || fallbackToken,
     refreshToken: value?.refreshToken || value?.refresh_token || null,
     user: value?.user || null,
-    requiredAgreementVersion: value?.requiredAgreementVersion ?? value?.required_agreement_version ?? null,
-    acceptedAgreementVersion: value?.acceptedAgreementVersion ?? value?.accepted_agreement_version ?? null,
+    requiredAgreementVersion: normalizeAgreementVersion(value?.requiredAgreementVersion ?? value?.required_agreement_version),
+    acceptedAgreementVersion: normalizeAgreementVersion(value?.acceptedAgreementVersion ?? value?.accepted_agreement_version),
   };
 }
 
@@ -293,8 +294,9 @@ export function SessionProvider({ children, client = defaultClient, storage = se
   const acceptAgreement = useCallback(async (version = stateRef.current.requiredAgreementVersion) => {
     const { token } = stateRef.current;
     if (!token || version == null) throw new Error('AGREEMENT_VERSION_UNAVAILABLE');
-    const result = normalizeSession(await client.acceptAgreement(token, version), token);
-    const acceptedAgreementVersion = result.acceptedAgreementVersion ?? version;
+    const normalizedVersion = normalizeAgreementVersion(version);
+    const result = normalizeSession(await client.acceptAgreement(token, normalizedVersion), token);
+    const acceptedAgreementVersion = result.acceptedAgreementVersion ?? normalizedVersion;
     setState((current) => ({ ...current, acceptedAgreementVersion, requiredAgreementVersion: result.requiredAgreementVersion ?? current.requiredAgreementVersion, user: result.user || current.user }));
     await asyncStorage.setItem(AGREEMENT_CACHE_KEY, String(acceptedAgreementVersion));
     return result;

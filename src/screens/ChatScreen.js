@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Ionicons } from '@expo/vector-icons';
-import { Image, Modal, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { FlatList, Image, Keyboard, Modal, Pressable, StyleSheet, View } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import { AppText, Button, ChatComposer, Notice, Screen, StatePanel, UserAvatar } from '../components';
@@ -127,8 +127,22 @@ export default function ChatScreen({ route, navigation }) {
   const [imagePending, setImagePending] = useState(false);
   const [composerError, setComposerError] = useState('');
   const scrollRef = useRef(null);
-  const initialScrollDone = useRef(false);
+  const keyboardVisible = useRef(false);
+  const listLaidOut = useRef(false);
+  const contentLaidOut = useRef(false);
+  const initialRevealPending = useRef(true);
   const blocked = Boolean(chat.conversation?.blocked || chat.conversation?.readOnly);
+
+  const revealLatestMessage = (animated = true) => {
+    requestAnimationFrame(() => scrollRef.current?.scrollToEnd?.({ animated }));
+  };
+
+  const revealInitialLatest = () => {
+    if (!initialRevealPending.current || !listLaidOut.current || !contentLaidOut.current || chat.loading || !chat.messages.length) return;
+    initialRevealPending.current = false;
+    // FlatList needs both its viewport and rows measured before scrollToEnd is reliable on Android.
+    requestAnimationFrame(() => requestAnimationFrame(() => scrollRef.current?.scrollToEnd?.({ animated:false })));
+  };
 
   const send = async () => {
     const body = text.trim();
@@ -136,7 +150,7 @@ export default function ChatScreen({ route, navigation }) {
     setText('');
     const result = await chat.send(body);
     if (!result) setText(body);
-    else setTimeout(() => scrollRef.current?.scrollToEnd?.({ animated:true }), 0);
+    else setTimeout(() => revealLatestMessage(true), 0);
   };
   const pickImage = async () => {
     if (imagePending) return;
@@ -151,7 +165,7 @@ export default function ChatScreen({ route, navigation }) {
       if (normalized.bytes > 3_000_000) return setComposerError('图片处理后仍然过大，请换一张图片。');
       const sent = await chat.sendImage(normalized.dataUrl, normalized.previewUri);
       if (!sent) setComposerError('图片没有发送成功，可以点图片下方重新发送。');
-      else setTimeout(() => scrollRef.current?.scrollToEnd?.({ animated:true }), 0);
+      else setTimeout(() => revealLatestMessage(true), 0);
     } catch (error) {
       setComposerError(error.message || '图片没有发送成功。');
     } finally {
@@ -167,13 +181,20 @@ export default function ChatScreen({ route, navigation }) {
   };
 
   useEffect(() => {
-    if (!chat.loading && chat.messages.length && !initialScrollDone.current) {
-      initialScrollDone.current = true;
-      const timer = setTimeout(() => scrollRef.current?.scrollToEnd?.({ animated:false }), 0);
-      return () => clearTimeout(timer);
-    }
-    return undefined;
-  }, [chat.loading, chat.messages.length]);
+    const shown = Keyboard.addListener('keyboardDidShow', () => {
+      keyboardVisible.current = true;
+      // Wait for Android's adjustResize layout pass before measuring the end.
+      setTimeout(() => revealLatestMessage(true), 50);
+    });
+    const hidden = Keyboard.addListener('keyboardDidHide', () => { keyboardVisible.current = false; });
+    return () => { shown.remove(); hidden.remove(); };
+  }, []);
+
+  useEffect(() => {
+    listLaidOut.current = false;
+    contentLaidOut.current = false;
+    initialRevealPending.current = true;
+  }, [conversationId]);
 
   if (!conversationId) return <Screen><StatePanel state="unavailable" title="会话暂时不可用" actionLabel="返回消息" onAction={() => navigation.navigate('Main', { screen: 'Messages' })} /></Screen>;
   if (chat.loading && !chat.messages.length) return <Screen><StatePanel state="loading" title="正在加载对话" /></Screen>;
@@ -196,26 +217,41 @@ export default function ChatScreen({ route, navigation }) {
         onConfirmBlock={block}
       />
       {safetyFeedback ? <Notice tone="success" accessibilityLiveRegion="polite">{safetyFeedback}</Notice> : null}
-      <ScrollView
+      <FlatList
         ref={scrollRef}
         contentContainerStyle={styles.messages}
+        data={chat.messages}
+        keyExtractor={(message) => String(message.id || message.clientId)}
         keyboardDismissMode="interactive"
         keyboardShouldPersistTaps="handled"
-        showsVerticalScrollIndicator={false}
-      >
-        {chat.nextCursor ? <Button title="查看更早消息" variant="ghost" onPress={chat.loadOlder} pending={chat.loading} /> : null}
-        {chat.messages.map((message, index) => {
+        ListEmptyComponent={!chat.loading ? <View style={styles.empty}><AppText color="inkMuted">说句你好，开始这段对话</AppText></View> : null}
+        ListHeaderComponent={chat.nextCursor ? <Button title="查看更早消息" variant="ghost" onPress={chat.loadOlder} pending={chat.loading} /> : null}
+        maintainVisibleContentPosition={{ minIndexForVisible:0 }}
+        onContentSizeChange={() => {
+          contentLaidOut.current = true;
+          revealInitialLatest();
+          if (keyboardVisible.current) revealLatestMessage(false);
+        }}
+        onLayout={() => {
+          listLaidOut.current = true;
+          revealInitialLatest();
+        }}
+        onScrollBeginDrag={() => {
+          Keyboard.dismiss();
+        }}
+        renderItem={({ item:message, index }) => {
           const mine = message.mine ?? String(message.senderId) === String(user?.id);
           const previous = chat.messages[index - 1];
           const showTime = !previous || new Date(message.createdAt).getTime() - new Date(previous.createdAt).getTime() > 5 * 60 * 1000;
-          return <React.Fragment key={String(message.id || message.clientId)}>
+          return <View style={styles.messageItem}>
             {showTime ? <AppText variant="meta" color="inkMuted" style={styles.time}>{relativeTime(message.createdAt)}</AppText> : null}
             <MessageBubble message={message} mine={mine} myAvatar={user?.avatar} otherAvatar={chat.conversation?.avatar} navigation={retryNavigation} />
-          </React.Fragment>;
-        })}
-        {!chat.messages.length && !chat.loading ? <View style={styles.empty}><AppText color="inkMuted">说句你好，开始这段对话</AppText></View> : null}
-      </ScrollView>
-      {blocked ? <View style={styles.readOnly}><AppText color="inkMuted" style={styles.readOnlyText}>{chat.conversation?.system ? '此会话仅用于查看社区通知记录，双方均不能发送消息' : '这段会话已结束'}</AppText></View> : <ChatComposer value={text} onChangeText={setText} onSend={send} onPickImage={pickImage} imagePending={imagePending} maxLength={500} error={composerError} />}
+          </View>;
+        }}
+        showsVerticalScrollIndicator={false}
+        style={styles.messageList}
+      />
+      {blocked ? <View style={styles.readOnly}><AppText color="inkMuted" style={styles.readOnlyText}>{chat.conversation?.system ? '此会话仅用于查看社区通知记录，双方均不能发送消息' : '这段会话已结束'}</AppText></View> : <ChatComposer value={text} onChangeText={setText} onFocus={() => revealLatestMessage(true)} onSend={send} onPickImage={pickImage} imagePending={imagePending} maxLength={500} error={composerError} />}
     </Screen>
   );
 }
@@ -247,7 +283,9 @@ const styles = StyleSheet.create({
   confirmIcon: { alignItems:'center', alignSelf:'center', backgroundColor:'rgba(213, 68, 84, 0.08)', borderRadius:28, height:56, justifyContent:'center', width:56 },
   confirmTitle: { textAlign:'center' },
   confirmDescription: { lineHeight:22, marginBottom:4, textAlign:'center' },
-  messages: { flexGrow:1, gap:16, paddingBottom:20, paddingHorizontal:16, paddingTop:16 },
+  messages: { flexGrow:1, paddingBottom:20, paddingHorizontal:16, paddingTop:16 },
+  messageList: { flex:1 },
+  messageItem: { gap:16, paddingBottom:16 },
   time: { alignSelf:'center', backgroundColor:'rgba(0,0,0,0.06)', borderRadius:4, overflow:'hidden', paddingHorizontal:8, paddingVertical:3 },
   messageRow: { alignItems:'flex-start', flexDirection:'row', gap:10, justifyContent:'flex-start' },
   mineRow: { justifyContent:'flex-end' },

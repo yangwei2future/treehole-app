@@ -80,7 +80,12 @@ function createApp(deps) {
   app.locals.accountLifecycleService=accountLifecycleService;
   app.set('trust proxy', config.trustProxy ? 1 : false);
   app.disable('x-powered-by');
+  app.disable('etag');
   app.use(requestContext, cors(config.allowedOrigins));
+  app.use('/api', (_req, res, next) => {
+    res.set('Cache-Control', 'no-store');
+    next();
+  });
   const notifyUnread = async (conversationId, senderId) => {
     const io = app.locals.io;
     if (!io) return;
@@ -170,6 +175,12 @@ function createApp(deps) {
   app.get('/api/conversations', ...productAccess, route(async (req, res) => ok(res, await services.listConversations(req.userId))));
   app.get('/api/conversations/unread', ...productAccess, route(async (req, res) => ok(res, await services.unreadSummary(req.userId))));
   app.get('/api/conversations/:id/messages', ...productAccess, route(async (req, res) => ok(res, await services.listMessages(req.userId, req.params.id, req.query))));
+  app.delete('/api/conversations/:id', ...productAccess, route(async (req, res) => {
+    const result = await services.deleteConversation(req.userId, req.params.id);
+    const unread = await services.unreadSummary(req.userId);
+    req.app.locals.io?.to(`user:${req.userId}`).emit('unread:changed', { conversationId:String(req.params.id), conversationUnread:0, totalUnread:Number(unread.total_unread) });
+    return ok(res, result);
+  }));
   app.put('/api/conversations/:id/read', ...productAccess, route(async (req, res) => {
     const result = await services.markConversationRead(req.userId, req.params.id);
     req.app.locals.io?.to(`user:${req.userId}`).emit('unread:changed', { conversationId:String(req.params.id), conversationUnread:0, totalUnread:Number(result.total_unread) });

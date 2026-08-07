@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { ActivityIndicator, Keyboard, Pressable, StyleSheet, TextInput, View } from 'react-native';
+import React from 'react';
+import { ActivityIndicator, Pressable, StyleSheet, TextInput, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, spacing, typography } from '../theme';
 import AppText from './AppText';
@@ -15,15 +15,9 @@ export default function ChatComposer({
   error,
   onPickImage,
   imagePending = false,
+  onFocus,
 }) {
   const unavailable = disabled || pending || !value.trim();
-  const [keyboardVisible, setKeyboardVisible] = useState(false);
-
-  useEffect(() => {
-    const shown = Keyboard.addListener('keyboardDidShow', () => setKeyboardVisible(true));
-    const hidden = Keyboard.addListener('keyboardDidHide', () => setKeyboardVisible(false));
-    return () => { shown.remove(); hidden.remove(); };
-  }, []);
 
   return (
     <View style={styles.wrapper}>
@@ -45,19 +39,12 @@ export default function ChatComposer({
           maxLength={maxLength}
           multiline
           onChangeText={onChangeText}
+          onFocus={onFocus}
           placeholder={placeholder}
           placeholderTextColor={colors.inkMuted}
           style={styles.input}
           value={value}
         />
-        {keyboardVisible ? <Pressable
-          accessibilityLabel="收起键盘"
-          accessibilityRole="button"
-          onPress={Keyboard.dismiss}
-          style={({ pressed }) => [styles.keyboardButton, pressed && styles.keyboardButtonPressed]}
-        >
-          <Ionicons color={colors.inkMuted} name="chevron-down" size={24} />
-        </Pressable> : null}
         <Pressable
           accessibilityLabel="发送"
           accessibilityRole="button"
@@ -110,12 +97,6 @@ const styles = StyleSheet.create({
   sendPressed: { backgroundColor: colors.primaryPressed },
   sendDisabled: { backgroundColor: colors.primary, opacity:0.32 },
   sendText: { color: colors.white },
-  keyboardButton: {
-    alignItems: 'center',
-    height: 40,
-    justifyContent: 'center',
-    width: 40,
-  },
   keyboardButtonPressed: { opacity: 0.55 },
   mediaButton: {
     alignItems: 'center',

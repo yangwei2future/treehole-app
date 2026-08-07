@@ -76,7 +76,7 @@ test('login persists only the refresh token, then agreement and logout update au
     verifyOtp: jest.fn().mockResolvedValue({
       next: 'authenticated', access_token: 'new-access', refresh_token: 'new-refresh',
       user: { id: '2', nickname: '阿禾' },
-      required_agreement_version: '3',
+      required_agreement_version: '3\r',
       accepted_agreement_version: null,
     }),
     acceptAgreement: jest.fn().mockResolvedValue({ accepted_agreement_version: '3' }),

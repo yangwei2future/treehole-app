@@ -15,7 +15,7 @@ jest.mock('../../components', () => {
     Card:({ children }) => <View>{children}</View>,
     Notice:({ children }) => <Text>{children}</Text>,
     Screen:({ children }) => <View>{children}</View>,
-    TextField:({ label, ...props }) => <TextInput accessibilityLabel={label} {...props} />,
+    TextField:({ label, action, ...props }) => <>{action}<TextInput accessibilityLabel={label} {...props} /></>,
   };
 });
 

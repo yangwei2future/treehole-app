@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { Ionicons } from '@expo/vector-icons';
 import { Platform, Pressable, StyleSheet, View } from 'react-native';
 import { AppText, Notice, Screen, StatePanel } from '../components';
@@ -81,12 +81,13 @@ export default function DiscoverScreen({ navigation }) {
   const [openError, setOpenError] = useState('');
   const [swapping, setSwapping] = useState(false);
   const [swapFeedback, setSwapFeedback] = useState('');
+  const lastOpenedPostId = useRef('');
   const query = usePosts('random');
   const items = listItems(query.data);
   const post = assignedPost;
 
   React.useEffect(() => {
-    if (!assignedPost && items[0]) setAssignedPost(items[0]);
+    if (!assignedPost && items[0] && String(items[0].id) !== lastOpenedPostId.current) setAssignedPost(items[0]);
   }, [assignedPost, items]);
 
   React.useEffect(() => {
@@ -97,9 +98,15 @@ export default function DiscoverScreen({ navigation }) {
 
   const openPost = async () => {
     if (!post || opening) return;
+    if (balances?.receiveBalance === 0) {
+      setOpenError('收取币不足，暂时不能打开新的树洞。');
+      return;
+    }
     setOpening(true); setOpenError('');
     try {
       await postsApi.open(String(post.id));
+      lastOpenedPostId.current = String(post.id);
+      setAssignedPost(null);
       setBalances(await coinsApi.summary().catch(() => balances));
       navigation.navigate('PostDetail', { postId:String(post.id) });
     } catch (error) {

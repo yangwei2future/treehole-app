@@ -37,7 +37,7 @@ function readConfig(env = process.env) {
     demoMode: env.DEMO_MODE === 'true',
     host: env.HOST || '127.0.0.1',
     port: Number(env.PORT || 3001),
-    requiredAgreementVersion: env.AGREEMENT_VERSION || '2026-08-04',
+    requiredAgreementVersion: String(env.AGREEMENT_VERSION || '2026-08-04').trim(),
     trustProxy: env.TRUST_PROXY === 'true',
     geoIpLookupUrl: env.GEOIP_LOOKUP_URL || 'https://ipapi.co/{ip}/json/',
     geoIpTimeoutMs: Number(env.GEOIP_TIMEOUT_MS || 2000),

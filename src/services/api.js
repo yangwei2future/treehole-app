@@ -51,6 +51,7 @@ export const conversationsApi = {
   markRead: (conversationId, signal) => request(`/conversations/${encodeURIComponent(conversationId)}/read`, { method:'PUT', signal }),
   send: (conversationId, text, options = {}) => command(`/conversations/${encodeURIComponent(conversationId)}/messages`, { text }, 'message', options),
   sendImage: (conversationId, image, options = {}) => command(`/conversations/${encodeURIComponent(conversationId)}/images`, { image }, 'message-image', options),
+  remove: (conversationId, options = {}) => command(`/conversations/${encodeURIComponent(conversationId)}`, undefined, 'conversation-delete', { ...options, method:'DELETE' }),
 };
 
 export const pushApi = {

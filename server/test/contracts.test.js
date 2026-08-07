@@ -31,6 +31,16 @@ test('configuration has no secret or origin fallback', () => {
   assert.throws(() => readConfig({ DATABASE_URL:'postgres://x/test', JWT_SECRET:'short', ALLOWED_ORIGINS:'http://localhost:8081' }), /32 characters/);
 });
 
+test('agreement version ignores accidental environment whitespace', () => {
+  const config = readConfig({
+    DATABASE_URL:'postgres://x/test',
+    JWT_SECRET:'agreement-version-secret-that-is-long-enough',
+    ALLOWED_ORIGINS:'http://localhost:8081',
+    AGREEMENT_VERSION:'2026-08-04\r',
+  });
+  assert.equal(config.requiredAgreementVersion, '2026-08-04');
+});
+
 test('destructive demo commands require both guards', () => {
   assert.throws(() => assertDemo('postgres://localhost/treehole', true), /demo or test/);
   assert.throws(() => assertDemo('postgres://localhost/treehole_demo', false), /DEMO_MODE/);

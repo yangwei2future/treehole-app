@@ -29,6 +29,16 @@ test('validation and unknown routes never leak internals', () => withServer(asyn
   assert.deepEqual(await missing.json(), { code:'NOT_FOUND', message:'接口不存在' });
 }));
 
+test('dynamic API responses are never replaced by an empty 304 response', () => withServer(async (url) => {
+  const response = await fetch(`${url}/api/unknown`, { headers:{ 'If-None-Match':'*' } });
+  const body = await response.json();
+
+  assert.equal(response.status, 404);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  assert.equal(response.headers.get('etag'), null);
+  assert.equal(body.code, 'NOT_FOUND');
+}));
+
 test('CORS reflects only allowlisted origins', () => withServer(async (url) => {
   const allowed = await fetch(`${url}/health`, { headers:{ Origin:'http://localhost:8081' } });
   const denied = await fetch(`${url}/health`, { headers:{ Origin:'https://evil.example' } });

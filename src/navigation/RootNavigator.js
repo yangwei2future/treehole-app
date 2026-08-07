@@ -1,5 +1,6 @@
 import React from 'react';
 import { Ionicons } from '@expo/vector-icons';
+import { Pressable } from 'react-native';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { colors, typography } from '../theme';
@@ -15,6 +16,8 @@ import ReportScreen from '../screens/ReportScreen';
 import SafetyCenterScreen from '../screens/SafetyCenterScreen';
 import PhoneChangeScreen from '../screens/PhoneChangeScreen';
 import AccountDeletionScreen from '../screens/AccountDeletionScreen';
+import SettingsScreen from '../screens/SettingsScreen';
+import AccountSecurityScreen from '../screens/AccountSecurityScreen';
 import { ROUTES } from './routes';
 import { UnreadProvider, useUnread } from '../features/messages/UnreadContext';
 
@@ -22,23 +25,27 @@ const Stack = createNativeStackNavigator();
 const Tab = createBottomTabNavigator();
 
 const TAB_ICONS = {
-  Messages: ['chatbubble-outline', 'chatbubble'],
-  Discover: ['sparkles-outline', 'sparkles'],
-  Profile: ['person-circle-outline', 'person-circle'],
+  Messages: 'chatbubble-outline',
+  Discover: 'sparkles-outline',
+  Profile: 'person-circle-outline',
 };
 
-function TabIcon({ routeName, focused, color }) {
-  const names = TAB_ICONS[routeName] || ['ellipse-outline', 'ellipse'];
+function TabIcon({ routeName, color }) {
+  const name = TAB_ICONS[routeName] || 'ellipse-outline';
   return (
     <Ionicons
       accessible={false}
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"
-      name={names[focused ? 1 : 0]}
+      name={name}
       color={color}
       size={20}
     />
   );
+}
+
+function StableTabButton({ children, style, ...props }) {
+  return <Pressable {...props} android_ripple={{ color:'transparent' }} style={style}>{children}</Pressable>;
 }
 
 export function MainTabs() {
@@ -47,7 +54,9 @@ export function MainTabs() {
     <Tab.Navigator
       initialRouteName={ROUTES.Messages}
       screenOptions={({ route }) => ({
+        animation: 'none',
         headerShown: false,
+        tabBarButton: (props) => <StableTabButton {...props} />,
         tabBarActiveTintColor: colors.primary,
         tabBarInactiveTintColor: colors.inkMuted,
         tabBarLabelStyle: {
@@ -99,9 +108,11 @@ function AppNavigator() {
       <Stack.Screen name={ROUTES.Main} component={MainTabs} />
       <Stack.Screen name={ROUTES.Compose} component={ComposeScreen} />
       <Stack.Screen name={ROUTES.PostDetail} component={PostDetailScreen} />
-      <Stack.Screen name={ROUTES.Chat} component={ChatScreen} />
+      <Stack.Screen name={ROUTES.Chat} component={ChatScreen} options={{ animation:'none' }} />
       <Stack.Screen name={ROUTES.HistoryMessages} component={HistoryMessagesScreen} />
       <Stack.Screen name={ROUTES.EditProfile} component={EditProfileScreen} />
+      <Stack.Screen name={ROUTES.Settings} component={SettingsScreen} />
+      <Stack.Screen name={ROUTES.AccountSecurity} component={AccountSecurityScreen} />
       <Stack.Screen name={ROUTES.SafetyCenter} component={SafetyCenterScreen} />
       <Stack.Screen name={ROUTES.PhoneChange} component={PhoneChangeScreen} />
       <Stack.Screen name={ROUTES.AccountDeletion} component={AccountDeletionScreen} />

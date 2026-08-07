@@ -105,6 +105,25 @@ if (!databaseUrl) {
     assert.equal((await services.unreadSummary(seven.user.id)).total_unread, 0);
     await services.markConversationRead(one.user.id, started.conversation_id);
     assert.equal((await services.listConversations(one.user.id)).items.find((item) => item.id === started.conversation_id).unread_count, 0);
+
+    const deleted = await services.deleteConversation(one.user.id, started.conversation_id);
+    assert.equal(deleted.deleted, true);
+    assert.equal((await services.listConversations(one.user.id)).items.some((item) => item.id === started.conversation_id), false);
+    await assert.rejects(() => services.listMessages(one.user.id, started.conversation_id, { limit:30 }), (error) => error?.code === 'NOT_FOUND');
+    const otherCopy = (await services.listConversations(seven.user.id)).items.find((item) => item.id === started.conversation_id);
+    assert.equal(otherCopy.read_only, true);
+  });
+
+  test('an opened treehole is discarded from later random draws without refunding its coin', async () => {
+    const post = await services.publishPost(one.user.id, { topic:'family', response_preference:'listen', text:'这条树洞退出后不应再次抽到', max_responses:3 }, key('post-discard-after-open'));
+    const before = await services.coinSummary(six.user.id);
+
+    await services.openPost(six.user.id, post.id, key('open-discard-after-open'));
+    const afterOpen = await services.coinSummary(six.user.id);
+    const laterDraw = await services.listPosts(six.user.id, { filter:'random', limit:20, seed:'discard-after-open' });
+
+    assert.equal(afterOpen.receive_balance, before.receive_balance - 1);
+    assert.equal(laterDraw.items.some((item) => item.id === post.id), false);
   });
 
   test('an image message is durable and appears as an image in conversation history', async () => {

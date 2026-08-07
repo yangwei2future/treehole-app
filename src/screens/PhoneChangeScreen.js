@@ -1,9 +1,11 @@
 import React, { useRef, useState } from 'react';
+import { StyleSheet } from 'react-native';
 import { accountApi } from '../services/api';
 import { createIdempotencyKey } from '../services/idempotency';
 import { getInstallationId } from '../session/installation';
 import { useSession } from '../session/SessionContext';
 import { AppHeader, AppText, Button, Card, Notice, Screen, TextField } from '../components';
+import { spacing } from '../theme';
 
 const validCode = (value) => /^\d{6}$/.test(value.trim());
 const validPhone = (value) => /^1\d{10}$/.test(value.trim());
@@ -61,22 +63,39 @@ export default function PhoneChangeScreen({ navigation }) {
   };
 
   return <Screen scroll keyboardAvoiding>
-    <Button title="返回" variant="ghost" onPress={navigation.goBack} />
-    <AppHeader title="更换手机号" subtitle={step === 'current' ? '先确认是你本人' : '再验证新的手机号'} />
+    <AppHeader title="更换手机号" subtitle={step === 'current' ? '先确认是你本人' : '再验证新的手机号'} onBack={navigation.goBack} />
     <Notice tone="warning">更换完成后，当前登录会立即退出。你的匿名身份、聊天和金币不会改变。</Notice>
     {error ? <Notice tone="danger" accessibilityLiveRegion="assertive">{error}</Notice> : null}
     {debugCode ? <Notice tone="support">本次验证码：{debugCode}</Notice> : null}
     {step === 'current' ? <Card>
       <AppText variant="heading">验证当前手机号</AppText>
-      <Button title="获取当前手机号验证码" variant="secondary" onPress={sendCurrent} pending={pending} />
-      <TextField label="当前手机号验证码" value={currentCode} onChangeText={setCurrentCode} keyboardType="number-pad" maxLength={6} secureTextEntry />
+      <TextField
+        label="当前手机号验证码"
+        value={currentCode}
+        onChangeText={setCurrentCode}
+        keyboardType="number-pad"
+        maxLength={6}
+        secureTextEntry
+        action={<Button title="获取验证码" variant="secondary" onPress={sendCurrent} pending={pending} style={styles.codeButton} />}
+      />
       <Button title="验证并继续" onPress={verifyCurrent} disabled={pending} />
     </Card> : <Card>
       <AppText variant="heading">绑定新手机号</AppText>
-      <TextField label="新手机号" value={newPhone} onChangeText={setNewPhone} keyboardType="phone-pad" autoComplete="tel" maxLength={11} />
-      <Button title="获取新手机号验证码" variant="secondary" onPress={sendNew} pending={pending} />
+      <TextField
+        label="新手机号"
+        value={newPhone}
+        onChangeText={setNewPhone}
+        keyboardType="phone-pad"
+        autoComplete="tel"
+        maxLength={11}
+        action={<Button title="获取验证码" variant="secondary" onPress={sendNew} pending={pending} style={styles.codeButton} />}
+      />
       <TextField label="新手机号验证码" value={newCode} onChangeText={setNewCode} keyboardType="number-pad" maxLength={6} secureTextEntry />
       <Button title="确认更换并重新登录" onPress={complete} disabled={pending} />
     </Card>}
   </Screen>;
 }
+
+const styles = StyleSheet.create({
+  codeButton: { paddingHorizontal: spacing.md },
+});

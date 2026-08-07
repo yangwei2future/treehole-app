@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
+import { StyleSheet } from 'react-native';
 import { AppHeader, AppText, Button, Card, Notice, Screen, TextField } from '../components';
 import { useSession } from '../session/SessionContext';
+import { spacing } from '../theme';
 
 function dueLabel(value) {
   if (!value) return '冷静期结束前';
@@ -38,8 +40,15 @@ export default function PendingDeletionScreen() {
     {deletionRecoverable ? <Card>
       <AppText variant="heading">仍然想保留账号？</AppText>
       <AppText>在 {dueLabel(deletionDueAt)}，用原手机号{maskedPhone ? `（${maskedPhone}）` : ''}验证即可恢复原账号。</AppText>
-      <TextField label="原手机号" value={phone} onChangeText={setPhone} keyboardType="phone-pad" autoComplete="tel" maxLength={11} />
-      <Button title="获取恢复验证码" variant="secondary" onPress={send} pending={pending} />
+      <TextField
+        label="原手机号"
+        value={phone}
+        onChangeText={setPhone}
+        keyboardType="phone-pad"
+        autoComplete="tel"
+        maxLength={11}
+        action={<Button title="获取验证码" variant="secondary" onPress={send} pending={pending} style={styles.codeButton} />}
+      />
       {debugCode ? <Notice tone="support">本次验证码：{debugCode}</Notice> : null}
       <TextField label="恢复验证码" value={code} onChangeText={setCode} keyboardType="number-pad" maxLength={6} secureTextEntry />
       <Button title="恢复我的账号" onPress={restore} pending={pending} disabled={pending} />
@@ -48,3 +57,7 @@ export default function PendingDeletionScreen() {
     <AppText variant="meta">此页面只允许查看注销状态和恢复账号，不能访问社区内容。</AppText>
   </Screen>;
 }
+
+const styles = StyleSheet.create({
+  codeButton: { paddingHorizontal: spacing.md },
+});
