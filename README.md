@@ -4,6 +4,10 @@
 
 > 这是本地受控原型，不应直接作为公开生产服务部署。正式上线前仍需补齐真实短信验证、内容审核、风控、监控告警、隐私与合规评审。
 
+## 演示视频
+
+[观看 Treehole App 双用户交互演示](docs/demo/treehole-app-demo.mp4)
+
 ## 一键启动（macOS）
 
 要求：Node.js 22.13+、Homebrew、PostgreSQL 16。
