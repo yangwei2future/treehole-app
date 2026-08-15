@@ -1,25 +1,46 @@
 #!/bin/bash
+set -euo pipefail
+
 cd "$(dirname "$0")"
 
-echo "=== 启动 PostgreSQL ==="
-brew services start postgresql@16 2>/dev/null
-sleep 1
-pg_isready || { echo "PostgreSQL 启动失败"; exit 1; }
-echo "PostgreSQL OK"
+PG_BIN="/opt/homebrew/opt/postgresql@16/bin"
+DATABASE_NAME="treehole_demo"
 
-echo "=== 启动后端 (API + 前端) ==="
-cd server
-PORT=3001 JWT_SECRET=dev-secret node src/index.js &
-SERVER_PID=$!
-sleep 2
+if [[ ! -x "$PG_BIN/pg_isready" ]]; then
+  echo "缺少 PostgreSQL 16。macOS 可运行: brew install postgresql@16"
+  exit 1
+fi
+
+echo "=== 启动 PostgreSQL 16 ==="
+brew services start postgresql@16 >/dev/null
+"$PG_BIN/pg_isready"
+
+if ! "$PG_BIN/psql" -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname='$DATABASE_NAME'" | grep -q '^1$'; then
+  "$PG_BIN/createdb" "$DATABASE_NAME"
+fi
+
+export DATABASE_URL="${DATABASE_URL:-postgres://localhost:5432/$DATABASE_NAME}"
+export JWT_SECRET="${JWT_SECRET:-$(openssl rand -hex 32)}"
+export ALLOWED_ORIGINS="${ALLOWED_ORIGINS:-http://127.0.0.1:3001,http://localhost:3001}"
+export DEMO_MODE="${DEMO_MODE:-true}"
+export EXPO_PUBLIC_API_URL="${EXPO_PUBLIC_API_URL:-http://127.0.0.1:3001/api}"
+export PORT="${PORT:-3001}"
+export HOST="${HOST:-127.0.0.1}"
+
+echo "=== 迁移并准备演示数据 ==="
+npm run db:migrate
+npm run db:seed
+
+echo "=== 构建 Web 并启动 API ==="
+npm run build:web
 
 echo ""
 echo "========================================="
-echo "  树洞 App 已启动!"
-echo "  浏览器打开: http://127.0.0.1:3001"
-echo "  手机号 + 验证码 0000 登录"
-echo "  关闭终端即停止服务"
+echo "  Quiet Hollow 受控原型已启动"
+echo "  浏览器: http://127.0.0.1:$PORT"
+echo "  演示手机号: 任意 11 位号码"
+echo "  演示验证码: 登录页点击获取，服务端随机生成"
 echo "========================================="
 echo ""
 
-wait $SERVER_PID
+exec node server/src/server.js

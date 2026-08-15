@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SessionDataV1",
+  "type": "object",
+  "required": ["user", "required_agreement_version", "accepted_agreement_version"],
+  "properties": {
+    "token": { "type": "string" },
+    "user": { "$ref": "user.v1.json" },
+    "required_agreement_version": { "type": "string" },
+    "accepted_agreement_version": { "type": ["string", "null"] }
+  },
+  "additionalProperties": false
+}

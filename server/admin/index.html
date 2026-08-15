@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Treehole Ops</title>
+  <script>
+    if (location.protocol === 'file:') location.replace('http://127.0.0.1:3001/admin/');
+  </script>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar">
+      <div class="brand"><span class="brand-mark">T</span><div><strong>Treehole Ops</strong><small>社区运营中心</small></div></div>
+      <nav>
+        <button class="nav-item active" data-view="overview"><span>⌂</span>系统概览</button>
+        <button class="nav-item" data-view="reports"><span>◇</span>举报工作台 <b id="navPending">0</b></button>
+      </nav>
+      <div class="sidebar-foot"><i></i><div><strong>服务运行中</strong><small id="schemaVersion">正在连接</small></div></div>
+    </aside>
+    <main>
+      <header><div><p id="eyebrow">运营总览</p><h1 id="pageTitle">今天的社区情况</h1></div><div class="header-actions"><span class="health"><i></i>系统运行正常</span><button id="refreshButton" class="ghost">刷新数据</button></div></header>
+      <section id="overviewView" class="view active">
+        <div class="metrics">
+          <article class="metric attention"><div><span>待处理举报</span><strong id="reportsPending">—</strong></div><small>建议优先处理</small></article>
+          <article class="metric"><div><span>总用户</span><strong id="usersTotal">—</strong></div><small id="usersToday">今日新增 —</small></article>
+          <article class="metric"><div><span>活跃树洞</span><strong id="postsActive">—</strong></div><small id="postsToday">今日发布 —</small></article>
+          <article class="metric"><div><span>今日消息</span><strong id="messagesToday">—</strong></div><small id="conversationsTotal">累计会话 —</small></article>
+        </div>
+        <div class="overview-grid">
+          <article class="panel chart-panel"><div class="panel-head"><div><span class="overline">REPORT TREND</span><h2>近 7 天举报趋势</h2></div><span class="muted" id="reviewedToday">今日已处理 —</span></div><div id="reportChart" class="chart"></div></article>
+          <article class="panel"><div class="panel-head"><div><span class="overline">RISK SIGNALS</span><h2>举报原因分布</h2></div><span class="muted">近 30 天</span></div><div id="reasonList" class="reason-list"></div></article>
+          <article class="panel system-panel"><div class="panel-head"><div><span class="overline">SYSTEM HEALTH</span><h2>系统运行状态</h2></div></div><div class="system-list">
+            <div><span><i class="ok"></i>数据库</span><strong id="dbStatus">—</strong></div><div><span>数据库延迟</span><strong id="dbLatency">—</strong></div><div><span>实时连接</span><strong id="socketCount">—</strong></div><div><span>服务运行时长</span><strong id="uptime">—</strong></div><div><span>已封禁账号</span><strong id="usersSuspended">—</strong></div>
+          </div></article>
+        </div>
+      </section>
+      <section id="reportsView" class="view">
+        <div class="workbar"><div class="tabs"><button class="tab active" data-status="received">待处理 <b id="tabPending">0</b></button><button class="tab" data-status="resolved">已处理</button></div><span class="muted">举报后双方会话已自动冻结，被举报账号仍可正常使用</span></div>
+        <div class="report-layout"><article class="panel report-list-panel"><div id="reportList" class="report-list"></div></article><article id="reportDetail" class="panel report-detail"><div class="empty"><span>◇</span><h2>选择一条举报</h2><p>查看举报详情与脱敏证据，并给出处理结论。</p></div></article></div>
+      </section>
+    </main>
+  </div>
+  <div id="login" class="login-backdrop"><form id="loginForm" class="login-card"><span class="brand-mark large">T</span><p class="overline">TREEHOLE OPERATIONS</p><h1>进入社区运营中心</h1><p>输入本地配置的管理员口令。口令只保存在本次浏览器会话中。</p><label>管理员口令<input id="tokenInput" type="password" autocomplete="current-password" required placeholder="请输入 ADMIN_TOKEN"></label><button class="primary" type="submit">安全进入</button><small id="loginError"></small></form></div>
+  <div id="toast" class="toast"></div>
+  <script src="./app.js"></script>
+</body>
+</html>
